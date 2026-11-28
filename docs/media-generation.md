@@ -96,7 +96,7 @@ Client 在 `tool.call.toolview` 以 `volc_imagine` 注册专用卡片：
 
 ### 原始图片回源
 
-`GET /plugins/dsh-volcengine-provider/image/file` 只接受回环来源、回环 Host 与同源/dsh-app Origin。请求携带工具结果已经公开的文件附件 ID、名称、字节数和真实媒体类型；路由校验参数后通过 `attachments.readFileStream` 回源，并再次核对流出长度。原始附件按内容寻址且不可变，成功响应使用 `private, max-age=3600` 与 `nosniff`；错误响应使用 `no-store`。`download=1` 时转为附件下载。路由随插件卸载注销，活动读取全部中断。
+`GET /plugins/dsh-volcengine-provider/image/file` 先过宿主准入：宿主装载 `connection` 服务时调用 `connection.requestRejection`，返回 401/403 的请求不进入本地判定与附件读取；宿主未装载该服务时退回本地检查。随后只接受回环来源、回环 Host 与同源/dsh-app Origin。请求携带工具结果已经公开的文件附件 ID、名称、字节数和真实媒体类型；路由校验参数后通过 `attachments.readFileStream` 回源，并再次核对流出长度。原始附件按内容寻址且不可变，成功响应使用 `private, max-age=3600` 与 `nosniff`；错误响应使用 `no-store`。`download=1` 时转为附件下载。路由随插件卸载注销，活动读取全部中断。
 
 ## 状态字段
 

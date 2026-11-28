@@ -12,6 +12,8 @@ function fail(response, status, error) {
   response.setHeader('cache-control', 'no-store');
   response.setHeader('x-content-type-options', 'nosniff');
   response.end(JSON.stringify({ error }));
+  // 返回响应便于调用方与测试断言实际状态，handler 的返回类型仍是 void。
+  return response;
 }
 
 function loopbackHostname(hostHeader) {
@@ -31,6 +33,25 @@ export function isTrustedRequest(remoteAddress, headers, method) {
   if (String(method ?? 'GET').toUpperCase() === 'GET' && origin === undefined) return true;
   try { return new URL(origin).host === new URL(`http://${headers.host}`).host; }
   catch { return false; }
+}
+
+/**
+ * 宿主准入：宿主 `connection.requestRejection` 同时施加 Host/Origin 围栏与
+ * 浏览器/API 凭据校验，是本路由的第一道闸门；本地回环与 Origin 检查是第二道。
+ * 宿主未装载该服务时返回 undefined，交给本地检查继续把关，插件仍可工作。
+ * @param {unknown} connection 宿主 connection 服务，可能缺失。
+ * @param {Record<string, unknown>} headers 本次请求头。
+ * @returns {401 | 403 | undefined} 拒绝状态，或 undefined 表示可以继续。
+ */
+export function hostRejection(connection, headers) {
+  if (typeof connection?.requestRejection !== 'function') return undefined;
+  try {
+    const rejection = connection.requestRejection({ headers });
+    return rejection === 401 || rejection === 403 ? rejection : undefined;
+  } catch {
+    // 准入判定本身失败时按拒绝处理，不把请求交给后续检查。
+    return 403;
+  }
 }
 
 function readReference(url) {
@@ -90,6 +111,9 @@ export function registerImageFileRoute(webCtx, options) {
   const unregister = webCtx.webServer.register({
     kind: 'exact', path: IMAGE_FILE_PATH,
     async handler(request, response) {
+      // 宿主准入先行：与官方插件同口径，未认证请求不进入本地判定与附件读取。
+      const rejection = hostRejection(options.resolveConnection?.(), request.headers);
+      if (rejection !== undefined) return fail(response, rejection, rejection === 401 ? 'unauthorized' : 'forbidden');
       const method = String(request.method ?? 'GET').toUpperCase();
       if (method !== 'GET') return fail(response, 405, 'method not allowed');
       if (!isTrustedRequest(request.socket?.remoteAddress, request.headers, method)) return fail(response, 403, 'forbidden');

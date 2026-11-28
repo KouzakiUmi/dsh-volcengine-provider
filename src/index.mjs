@@ -202,7 +202,9 @@ export function apply(ctx, config) {
     return disposeImagine;
   }, '火山方舟图片工具'));
   ctx.inject(['webServer'], webCtx => webCtx.effect(() => registerImageFileRoute(webCtx, {
-    resolveAttachments: toolContext.resolveAttachments
+    resolveAttachments: toolContext.resolveAttachments,
+    // 宿主 connection 服务可能未装载（精简宿主）；缺失时路由退回本地回环与 Origin 检查。
+    resolveConnection: () => webCtx.get('connection')
   }), '火山方舟图片原文件路由'));
   controller.ready = controller.store.load()
     .then(async () => {

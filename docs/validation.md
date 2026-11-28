@@ -1,5 +1,14 @@
 # 验证记录
 
+## 图片原文件路由接入宿主准入
+
+- 静态核对宿主 `DSH NEXT`（Core `0.2.2-rc.5`）：`@deepseek-ai/dsh-client-connection` 的 `HostConnectionHandle.requestRejection(request)` 返回 `401 | 403 | undefined`，先做 Host/Origin 围栏再校验浏览器或 API 凭据；官方 `dsh-host-open-in-app` 的每条 `webServer.register` 路由、`dsh-experimental-inspector` 的 upgrade 路由都先调用它。
+- 桌面壳 `forwardWebRequest` 把 `dsh-app://app/...` 转发到 Host 时改写 `origin` 为 `http://127.0.0.1:<port>`、`sec-fetch-site: same-origin` 并注入 Host 认证 cookie，因此接入后桌面与 Web 两种形态都能通过准入。
+- 路由顺序改为：宿主准入 → 方法 → 本地回环/Host/Origin → 参数 → 附件读取。宿主未装载 `connection` 时跳过该步，插件仍可工作；准入判定抛错按 403 处理。
+- 未设置 `engines.dsh`：宿主读到该字段会改为只判定它、忽略 peer 并集范围（见下方 0.2.12 段），因此按评论的另一条路径处理。
+- 隔离回归：`node --test test/media.test.mjs` 35 项通过，覆盖 401/403 透传、异常按 403、缺失服务放行、拒绝时不读附件、放行后仍执行本地校验。
+- 未覆盖：未在运行中的 DSH 宿主里重启加载新 bundle 后目视核对原图显示与下载。
+
 ## Windows 网页登录版本限制与账号密钥表单
 
 - Windows x64 隔离验证：自动发现的 ArkCli `1.0.64` 执行 `auth login volc-sso --no-browser` 返回 `update_execution_boundary`（退出码 1），没有生成链接或待授权会话；插件固定的 `1.0.70` 执行同一命令返回 `authorize_pending` 并生成待授权会话。`1.0.70` 不带 `volc-sso` 时仍等待同设备回调，因此登录命令不改用根入口。探针只记录状态、版本和链接主机/路径，没有提交授权码。

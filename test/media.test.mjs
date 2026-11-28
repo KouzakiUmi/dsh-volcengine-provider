@@ -12,7 +12,7 @@ import {
 	resolveImageSources, arkFetchJson, downloadMediaChunks, downloadMediaBytes, ArkApiError,
 	MEDIA_TOOL_KEYS, DEFAULT_IMAGE_MODEL, SUPPORTED_IMAGE_MODELS
 } from '../src/media.mjs';
-import { isTrustedRequest } from '../src/media-image-route.mjs';
+import { isTrustedRequest, hostRejection, registerImageFileRoute, IMAGE_FILE_PATH } from '../src/media-image-route.mjs';
 import { ArkController } from '../src/manager.mjs';
 import { revision } from '../src/state.mjs';
 
@@ -275,6 +275,58 @@ test('isTrustedRequest 放行宿主 Origin、无 Origin 的 GET 与同源 Origin
 	assert.equal(isTrustedRequest(LOOPBACK, { host: '127.0.0.1:65515' }, 'GET'), true);
 	assert.equal(isTrustedRequest(LOOPBACK, { host: '127.0.0.1:65515', origin: 'http://127.0.0.1:65515' }, 'GET'), true);
 });
+
+// ── hostRejection（宿主 connection 准入） ──────────────────────────────────
+
+test('hostRejection 透传宿主 401/403，其余状态视为放行', () => {
+	assert.equal(hostRejection({ requestRejection: () => 401 }, { host: '127.0.0.1' }), 401);
+	assert.equal(hostRejection({ requestRejection: () => 403 }, { host: '127.0.0.1' }), 403);
+	assert.equal(hostRejection({ requestRejection: () => undefined }, { host: '127.0.0.1' }), undefined);
+	// 宿主实现只返回 401/403/undefined；任何其它返回值都不当作拒绝。
+	assert.equal(hostRejection({ requestRejection: () => 500 }, {}), undefined);
+});
+
+test('hostRejection 在宿主未装载 connection 或判定抛错时保守处理', () => {
+	assert.equal(hostRejection(undefined, { host: '127.0.0.1' }), undefined);
+	assert.equal(hostRejection({}, { host: '127.0.0.1' }), undefined);
+	assert.equal(hostRejection({ requestRejection: () => { throw new Error('boom'); } }, {}), 403);
+});
+
+test('宿主准入拒绝时路由直接返回，不读取附件也不校验参数', async () => {
+	const route = registerRoute({ connection: { requestRejection: () => 403 } });
+	let reads = 0;
+	const response = await route.handler(
+		{ method: 'GET', url: `${IMAGE_FILE_PATH}?attachmentId=sha256:${'a'.repeat(64)}`, headers: { host: '127.0.0.1' }, socket: { remoteAddress: LOOPBACK } },
+		{ setHeader() {}, end() {} },
+	);
+	assert.equal(response.statusCode, 403);
+	assert.equal(reads, 0);
+});
+
+test('宿主准入放行后路由仍执行本地回环与参数校验', async () => {
+	const route = registerRoute({ connection: { requestRejection: () => undefined } });
+	const missing = await route.handler(
+		{ method: 'GET', url: IMAGE_FILE_PATH, headers: { host: '127.0.0.1' }, socket: { remoteAddress: LOOPBACK } },
+		{ setHeader() {}, end() {} },
+	);
+	assert.equal(missing.statusCode, 400);
+	const remote = await route.handler(
+		{ method: 'GET', url: IMAGE_FILE_PATH, headers: { host: '127.0.0.1' }, socket: { remoteAddress: '192.168.1.5' } },
+		{ setHeader() {}, end() {} },
+	);
+	assert.equal(remote.statusCode, 403);
+});
+
+/** 注册路由并返回可注入的 handler 与附件读取计数。 */
+function registerRoute(options) {
+	const route = { handler: () => {} };
+	const webCtx = { webServer: { register(spec) { Object.assign(route, spec); return () => {}; } } };
+	registerImageFileRoute(webCtx, {
+		resolveAttachments: () => ({ readFileStream: async () => { reads++; return []; } }),
+		resolveConnection: () => options.connection
+	});
+	return route;
+}
 
 // ── setMedia 操作（ArkController） ─────────────────────────────────────────
 
