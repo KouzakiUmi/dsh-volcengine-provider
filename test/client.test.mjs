@@ -149,12 +149,15 @@ function buildBundleSource() {
 }
 
 /** 按宿主的单参数 factory(require) 契约取回插件导出。 */
-function loadBundle(bundleSource, react) {
+function loadBundle(bundleSource, react, credentialsUrl = 'http://127.0.0.1:58020/', credentialsBase = credentialsUrl, carrier = {}) {
   let loaded = null;
   const previousWindow = globalThis.window;
   globalThis.window = { __ModuleLoader__: { load(spec) { loaded = spec; } } };
   try {
-    new Function(bundleSource)();
+    const globals = Object.create(globalThis);
+    Object.assign(globals, carrier);
+    Object.defineProperties(globals, { location: { value: { href: credentialsUrl } }, document: { value: { baseURI: credentialsBase } } });
+    new Function('globalThis', bundleSource)(globals);
   } finally {
     if (previousWindow === undefined) delete globalThis.window;
     else globalThis.window = previousWindow;
@@ -224,6 +227,7 @@ class FakeBackend {
   readShape() {
     return {
       revision: this.revision,
+      canStoreCredentials: this.canStoreCredentials === true,
       accounts: this.accounts.map((account) => ({ ...account })),
       active: { ...this.active },
       enabled: { ...this.enabled },
@@ -331,7 +335,7 @@ class FakeBackend {
 function createHarness(options = {}) {
   const backend = options.backend ?? new FakeBackend();
   const mini = createMiniReact();
-  const exported = loadBundle(buildBundleSource(), mini);
+  const exported = loadBundle(buildBundleSource(), mini, options.credentialsUrl, options.credentialsBase, options.carrier);
 
   let registered = null;
   let mountedRemote = null;
@@ -412,7 +416,7 @@ function createHarness(options = {}) {
   const joined = () => texts().join(' | ');
   const inputs = () => find(tree, (node) => node.type === 'input');
   // 复选框也是 input：表单用例只关心文本框，按类型过滤避免被开关挤位。
-  const textInputs = () => inputs().filter((node) => node.props.type !== 'checkbox');
+  const textInputs = () => inputs().filter((node) => !['checkbox', 'password'].includes(node.props.type));
   const accountSelect = (plan) => find(tree, node => node.type === 'select' && node.props?.['aria-label'] === (plan === 'coding-plan' ? '火山方舟 · 编程套餐使用账号' : '火山方舟 · Agent 套餐使用账号'))[0];
   const selects = () => find(tree, (node) => node.type === 'select');
   const quotaBars = () => find(tree, (node) => node.props?.role === 'progressbar');
@@ -646,6 +650,77 @@ test('账号新增：AK/SK 可留空；删除需要二次确认', async () => {
   await harness.click('确认删除');
   assert.ok(harness.backend.calls.some((call) => call.op === 'removeAccount'));
   harness.dispose();
+});
+
+test('直接填写四个密钥：密码框不读回，密钥与账号元数据分别提交', async () => {
+  const harness = createHarness();
+  try {
+    harness.backend.canStoreCredentials = true;
+    await harness.flush();
+    await harness.click('新增账号');
+    const [id, label] = harness.textInputs();
+    id.props.onChange({ target: { value: 'direct' } });
+    label.props.onChange({ target: { value: '直接配置' } });
+    const fields = harness.inputs().filter(node => node.props.type === 'password');
+    assert.equal(fields.length, 4);
+    assert.ok(fields.every(field => field.props.value === '' && !field.props.disabled));
+    fields.forEach((field, i) => field.props.onChange({ target: { value: `FIXTURE-SECRET-${i}` } }));
+    await harness.flush();
+    await harness.click('保存');
+    const saved = harness.backend.calls.find(call => call.op === 'saveAccount');
+    assert.deepEqual(JSON.parse(JSON.stringify(saved.secrets)), {
+      'agent-plan': 'FIXTURE-SECRET-0', 'coding-plan': 'FIXTURE-SECRET-1',
+      'access-key': 'FIXTURE-SECRET-2', 'secret-key': 'FIXTURE-SECRET-3'
+    });
+    assert.doesNotMatch(JSON.stringify(saved.account), /FIXTURE-SECRET/);
+    assert.doesNotMatch(harness.joined(), /FIXTURE-SECRET/);
+  } finally { harness.dispose(); }
+});
+
+test('远程 HTTP、外部 base 和未知传输禁止填写和提交密钥', async () => {
+  for (const [credentialsUrl, credentialsBase, carrier] of [
+    ['http://192.0.2.3/'], ['https://example.test/', 'http://192.0.2.3/'],
+    ['https://example.test/', undefined, { __DSH_TRANSPORT__: { fetch() {} } }],
+    ['dsh-app://app/', undefined, { __DSH_TRANSPORT__: { ownsHost: true } }]
+  ]) {
+    const harness = createHarness({ credentialsUrl, credentialsBase, carrier });
+    try {
+      harness.backend.canStoreCredentials = true;
+      await harness.flush();
+      await harness.click('新增账号');
+      assert.ok(harness.inputs().filter(node => node.props.type === 'password').every(field => field.props.disabled));
+      assert.match(harness.joined(), /请使用本机回环地址或 HTTPS/);
+      await assert.rejects(harness.registered.props.client.invoke({ op: 'saveAccount', secrets: { 'agent-plan': 'FAKE-KEY' } }), /本机回环地址或 HTTPS/);
+      assert.ok(!harness.backend.calls.some(request => request.secrets));
+    } finally { harness.dispose(); }
+  }
+});
+
+test('同源 HTTPS 与自有 DSH 桌面桥允许保存密钥', async () => {
+  for (const options of [
+    { credentialsUrl: 'https://example.test/' },
+    { credentialsUrl: 'dsh-app://app/', carrier: { __DSH_TRANSPORT__: { ownsHost: true }, dshDesktop: { protocolVersion: 1 } } }
+  ]) {
+    const harness = createHarness(options);
+    try { assert.equal(harness.registered.props.client.canSendCredentials(), true); }
+    finally { harness.dispose(); }
+  }
+});
+
+test('重读其他页面轮换的引用后，不允许旧编辑草稿覆盖新引用', async () => {
+  const harness = createHarness();
+  try {
+    await harness.flush();
+    await harness.click('编辑');
+    harness.textInputs()[1].props.onChange({ target: { value: '只改备注' } });
+    await harness.flush();
+    harness.backend.accounts[0].apiKeyRefs = { 'agent-plan': 'ROTATED_AGENT_REF' };
+    harness.backend.bump();
+    await harness.click('刷新状态');
+    await harness.click('保存');
+    assert.match(harness.joined(), /账号已在别处修改/);
+    assert.equal(harness.backend.calls.some(call => call.op === 'saveAccount'), false);
+  } finally { harness.dispose(); }
 });
 
 test('保存冲突：提示刷新并给出刷新入口', async () => {

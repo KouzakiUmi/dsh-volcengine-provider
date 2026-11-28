@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
-import { cliEnvironment } from './cli.mjs';
+import { cliEnvironment, parseCliFailure } from './cli.mjs';
 import { extractLoginUrl } from './login-url.mjs';
 
 const ACTIVE = new Set(['launching', 'waiting', 'verifying']);
@@ -13,8 +13,8 @@ const CODE_PATTERN = /^[A-Za-z0-9+/=_-]{8,4096}$/;
  * 交给 CLI 子进程，不写入状态、日志或下发给设置页。
  */
 export class ArkOAuth {
-  constructor({ spawn, onSuccess, timeoutMs = 300000 }) {
-    Object.assign(this, { spawn, onSuccess, timeoutMs });
+  constructor({ spawn, onSuccess, onUpdateRequired = () => {}, timeoutMs = 300000 }) {
+    Object.assign(this, { spawn, onSuccess, onUpdateRequired, timeoutMs });
     this.current = null; this.disposed = false;
   }
   status() {
@@ -38,7 +38,7 @@ export class ArkOAuth {
   finish(job, state, message) {
     if (!this.alive(job)) return;
     clearTimeout(job.timer);
-    Object.assign(job.public, { state, message });
+    Object.assign(job.public, { state, message, url: null });
     job.controller.abort();
     if (job.process && job.process.exitCode === null) job.process.kill();
     job.codeResolve?.();
@@ -52,22 +52,28 @@ export class ArkOAuth {
         stdio: ['ignore', 'pipe', 'pipe'], signal: job.controller.signal
       });
       job.process = child;
-      let output = '';
+      let stdout = '', stderr = '';
       const abort = () => reject(new Error('登录已结束'));
       job.controller.signal.addEventListener('abort', abort, { once: true });
-      const collect = chunk => {
+      const collect = (chunk, isErr) => {
         if (!this.alive(job)) return;
         job.bytes += Buffer.byteLength(chunk);
         if (job.bytes > 1024 * 1024) { this.finish(job, 'error', '登录输出异常，已停止'); return; }
-        output += chunk.toString('utf8');
+        if (isErr) stderr += chunk.toString('utf8');
+        else stdout += chunk.toString('utf8');
       };
-      child.stdout?.on('data', collect); child.stderr?.on('data', collect);
+      child.stdout?.on('data', chunk => collect(chunk, false));
+      child.stderr?.on('data', chunk => collect(chunk, true));
       child.once('error', () => { job.controller.signal.removeEventListener('abort', abort); reject(new Error('无法启动 ArkCli')); });
       child.once('close', code => {
         job.controller.signal.removeEventListener('abort', abort);
         if (job.process === child) job.process = undefined;
         // 官方 CLI 的错误分支也可能以退出码 0 返回（输出 {"ok":false}），成功必须两者都满足。
-        if (code === 0 && this.alive(job) && !/"ok"\s*:\s*false/.test(output)) resolve(output);
+        const output = `${stdout}\n${stderr}`;
+        const updateRequired = [stderr, stdout].some(stream =>
+          (parseCliFailure(stream) ?? stream.split(/\r?\n/u).map(parseCliFailure).find(Boolean))?.type === 'update_execution_boundary');
+        if (updateRequired) reject(Object.assign(new Error('ArkCli 要求更新'), { code: 'ARKCLI_UPDATE_REQUIRED' }));
+        else if (code === 0 && this.alive(job) && !/"ok"\s*:\s*false/.test(output)) resolve(output);
         else reject(new Error('ArkCli 命令未完成'));
       });
     });
@@ -88,6 +94,7 @@ export class ArkOAuth {
     return this.status();
   }
   async run(job, executable) {
+    let phase = 'link';
     try {
       await mkdir(job.home, { recursive: true, mode: 0o700 });
       if (!this.alive(job)) return;
@@ -109,6 +116,7 @@ export class ArkOAuth {
       // 授权码用完即清，不依赖 Phase 2 结果，避免失败路径在内存中残留。
       job.code = undefined;
       if (!this.alive(job) || !code) return;
+      phase = 'exchange';
       // Phase 2：官方 CLI 用落盘 session + 授权码完成交换（官方 next_command 形态），凭据由 encrypted-file 管理。
       await this.command(job, executable, ['auth', 'login', '--no-browser', '--code', code, '--credential-store', 'encrypted-file'], env);
       if (!this.alive(job)) return;
@@ -118,7 +126,16 @@ export class ArkOAuth {
         await this.onSuccess(job.public.accountId, job.revision, job.controller.signal, job.homeId);
         if (this.alive(job)) this.finish(job, 'success', 'OAuth 登录已完成；两套订阅分别绑定，额度状态请单独刷新');
       } catch { this.finish(job, 'error', 'OAuth 已结束，但订阅身份核验失败或账号设置已改变；请刷新后重试'); }
-    } catch { this.finish(job, 'error', '官方无浏览器登录未完成；请检查 ArkCli 的 --no-browser 支持、授权码与本机权限（原始输出已隐藏）'); }
+    } catch (error) {
+      if (!this.alive(job)) return;
+      if (error.code === 'ARKCLI_UPDATE_REQUIRED') {
+        this.onUpdateRequired(executable);
+        job.public.errorKind = 'arkcli-update-required';
+        this.finish(job, 'error', '当前 ArkCli 版本已被官方停止执行登录命令。请更新 ArkCli，再重新生成登录链接。');
+      } else this.finish(job, 'error', phase === 'link'
+        ? '未能生成官方登录链接。请检查 ArkCli 是否支持跨设备登录，以及 DSH Host 的网络和目录权限。'
+        : '授权码交换未完成。请检查是否使用本次链接对应的授权码，再重新登录。');
+    }
   }
   cancel(jobId) {
     if (this.current?.public.jobId === jobId && ACTIVE.has(this.current.public.state)) this.finish(this.current, 'cancelled', '登录已取消；已由 CLI 写入的隔离凭据不会自动删除');

@@ -39,9 +39,10 @@ function modelRow(state, accountId, plan, modelId) {
 }
 
 export class ArkController {
-  constructor({ statePath, arkCliPath, resolveRef, cliFactory, fetchImpl, spawnImpl = spawn }) {
+  constructor({ statePath, arkCliPath, resolveRef, cliFactory, fetchImpl, spawnImpl = spawn, credentialWriter }) {
     this.store = new StateStore(statePath);
     this.resolveRef = resolveRef; this.cliFactory = cliFactory; this.fetchImpl = fetchImpl;
+    this.credentialWriter = credentialWriter;
     this.life = new AbortController(); this.disposed = false; this.cache = new Map(); this.inflight = new Map();
     this.inferenceCache = new Map(); this.inferenceInflight = new Map(); this.cacheGeneration = 0;
     this.identityCache = new Map(); this.identityInflight = new Map();
@@ -55,7 +56,8 @@ export class ArkController {
       this.inferenceFailure.clear(); this.quotaFailures.clear(); this.catalogFailures.clear();
     } });
     this.collectorTimer = null; this.collecting = false;
-    this.oauth = new ArkOAuth({ spawn: spawnImpl, onSuccess: (id, rev, signal, homeId) => this.bindLogin(id, rev, signal, homeId) });
+    this.oauth = new ArkOAuth({ spawn: spawnImpl, onSuccess: (id, rev, signal, homeId) => this.bindLogin(id, rev, signal, homeId),
+      onUpdateRequired: path => this.arkCliRuntime.noteUpdateRequired(path) });
     this.onChange = async () => {}; this.operations = Promise.resolve();
   }
   owner(id) {
@@ -184,6 +186,7 @@ export class ArkController {
     }));
     return {
       revision: revision(state), accounts, active: { ...state.active }, enabled: { ...state.enabled }, routes: ROUTES,
+      canStoreCredentials: Boolean(this.credentialWriter?.()),
       ...(this.routingError ? { routingError: this.routingError } : {}),
       ...(this.appliedAccounts ? { appliedAccounts: structuredClone(this.appliedAccounts) } : {}),
       catalogs: state.accounts.flatMap(a => PLANS.map(plan => {
@@ -288,6 +291,7 @@ export class ArkController {
     const key = `${id}:${plan}`;
     const running = this.inflight.get(key);
     if (running) return running;
+    const generation = this.cacheGeneration;
     const failure = this.quotaFailures.get(key);
     // 退避期内不重试（手动刷新例外）：没有快照时返回上次失败结论，也不 spawn CLI。
     if (!force && failure && failure.until > Date.now()) {
@@ -337,14 +341,15 @@ export class ArkController {
               : '额度读取失败；请检查该账号的鉴权、权限、网络及 CLI 版本'
         };
       }
+      if (this.inflight.get(key) === task) this.inflight.delete(key);
+      if (this.disposed || generation !== this.cacheGeneration || fingerprint !== this.quotaFingerprint(id)) return { ...base, state: 'error', windows: [], error: '账号配置已改变，请刷新额度' };
       const merged = this.mergeQuotaSnapshot(key, fingerprint, value);
-      if (!this.disposed) this.quotaSnapshots.set(key, fingerprint, merged);
+      this.quotaSnapshots.set(key, fingerprint, merged);
       if (merged.state === 'ok') this.quotaFailures.delete(key);
       else {
         const count = Math.min((this.quotaFailures.get(key)?.count ?? 0) + 1, 3);
         this.quotaFailures.set(key, { count, until: Date.now() + QUOTA_TTL * Math.min(2 ** count, QUOTA_BACKOFF_MAX), value: structuredClone(merged) });
       }
-      if (this.inflight.get(key) === task) this.inflight.delete(key);
       return structuredClone(merged);
     });
     this.inflight.set(key, task);
@@ -438,6 +443,7 @@ export class ArkController {
     }
     if (op === 'loginStatus') return this.oauth.status();
     if (op === 'arkCliStatus') return this.arkCliRuntime.status();
+    if (op === 'recheckArkCli') return this.arkCliRuntime.recheck();
     if (op === 'installArkCli') return this.arkCliRuntime.start(request);
     if (op === 'cancelArkCliInstall') return this.arkCliRuntime.cancel();
     // 轻量读取中间层：只读内存快照与状态 revision，不触发任何上游请求。
@@ -460,6 +466,7 @@ export class ArkController {
       const cli = await this.cli(this.owner(accountId), { homeId });
       return this.oauth.start({ accountId, executable: cli.executable, home: cli.home, homeId, revision: request.revision });
     }
+    const savedAccount = op === 'saveAccount' ? this.prepareAccount(request) : undefined;
     let catalog;
     if (op === 'models') {
       assertPlan(plan); const owner = this.owner(accountId);
@@ -474,7 +481,7 @@ export class ArkController {
     if (this.disposed) throw new Error('插件已卸载');
     await this.store.mutate(request.revision, next => {
       if (op === 'saveAccount') {
-        const owner = account(request.account);
+        const owner = savedAccount.owner;
         const index = next.accounts.findIndex(a => a.id === owner.id);
         if (index < 0) next.accounts.push(owner); else next.accounts[index] = owner;
       } else if (op === 'removeAccount') {
@@ -539,8 +546,45 @@ export class ArkController {
       }
       else throw new Error('未知操作');
       return next;
-    });
+    }, savedAccount?.stage ? { stage: savedAccount.stage, signal: this.life.signal } : undefined);
     this.clearCaches(); await this.onChange(); return this.read();
+  }
+  prepareAccount(request) {
+    const owner = account(request.account);
+    if (request.secrets === undefined) return { owner };
+    const secrets = request.secrets;
+    const allowed = [...PLANS, 'access-key', 'secret-key'];
+    if (!secrets || typeof secrets !== 'object' || Array.isArray(secrets) || Object.keys(secrets).some(field => !allowed.includes(field))) throw new Error('密钥字段格式不正确');
+    const entries = Object.entries(secrets);
+    if (!entries.length) return { owner };
+    if (Object.hasOwn(secrets, 'access-key') !== Object.hasOwn(secrets, 'secret-key')) throw new Error('请同时填写 IAM AccessKey 和 SecretKey。');
+    if (this.store.current.oauth[owner.id]) throw new Error('此账号正在使用网页登录；请新建账号保存 API Key 或 IAM 密钥。');
+    if (entries.some(([, value]) => typeof value !== 'string' || !value || value.length > 4096 || /[\s\x00-\x1f\x7f]/u.test(value))) throw new Error('密钥格式不正确：请检查空格、换行或长度。');
+    const writer = this.credentialWriter?.();
+    if (!writer) throw new Error('当前 DSH Host 未提供可写凭据服务；可以在高级配置使用已有引用。');
+    const suffix = randomUUID().replaceAll('-', '');
+    const values = entries.map(([field, value]) => {
+      const ref = `DSH_VOLCENGINE_${field.replaceAll('-', '_').toUpperCase()}_${suffix}`;
+      if (field === 'access-key') owner.accessKeyRef = ref;
+      else if (field === 'secret-key') owner.secretKeyRef = ref;
+      else owner.apiKeyRefs[field] = ref;
+      return [ref, value];
+    });
+    return { owner, stage: async () => {
+      const touched = [];
+      const rollback = () => Promise.allSettled(touched.map(ref => Promise.resolve().then(() => writer.unset(ref))));
+      try {
+        for (const [ref, value] of values) {
+          this.life.signal.throwIfAborted();
+          touched.push(ref);
+          await writer.set(ref, value);
+        }
+        return rollback;
+      } catch {
+        await rollback();
+        throw new Error('无法将密钥保存到 DSH 凭据服务；账号设置未更新。');
+      }
+    } };
   }
   media() {
     return this.store.current?.media ?? defaultMediaState();

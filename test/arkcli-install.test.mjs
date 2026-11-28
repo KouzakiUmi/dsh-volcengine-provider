@@ -61,10 +61,11 @@ test('configured path comes first; stale configuration is not silently replaced 
   assert.equal(await locateCli('', options), managed, 'a directory cannot be a CLI');
   await rm(fallback, { recursive: true });
   await write(fallback);
-  assert.equal(await locateCli('', options), fallback);
+  assert.equal(await locateCli('', { ...options, managed: undefined }), fallback);
+  assert.equal(await locateCli('', options), managed, 'an explicitly installed private copy stays selected across restarts');
   if (process.platform !== 'win32') {
     await chmod(fallback, 0o600);
-    assert.equal(await locateCli('', options), managed);
+    await assert.rejects(locateCli('', { ...options, managed: undefined }), { code: 'ARKCLI_MISSING' });
   }
   await assert.rejects(locateCli(explicit, options), { code: 'ARKCLI_CONFIG' });
   await write(explicit);
@@ -155,4 +156,25 @@ test('read-only checks do not install; a Host job is single-flight, cancelable a
   assert.equal(await runtime.executable(), runtime.managed);
   await runtime.start(before);
   assert.equal(runs, 2); assert.equal(clearCount, 1);
+});
+
+test('an official version block enables explicit private installation without changing the host copy', { skip: !host }, async t => {
+  const dir = await fixture(t);
+  let installed = false;
+  const runtime = new ArkCliRuntime({ statePath: join(dir, 'state.json'),
+    locate: async (explicit, { managed }) => explicit || (installed ? managed : 'original-cli'),
+    install: async () => { installed = true; }
+  });
+  assert.equal((await runtime.status()).source, 'host');
+  runtime.noteUpdateRequired('original-cli');
+  const blocked = await runtime.status();
+  assert.equal(blocked.state, 'update-required');
+  assert.equal(blocked.canInstall, true);
+  assert.equal(installed, false);
+  await runtime.start(blocked);
+  assert.equal((await untilStopped(runtime)).source, 'managed');
+  const explicit = new ArkCliRuntime({ statePath: join(dir, 'state.json'), explicit: 'explicit-cli', locate: async path => path });
+  explicit.noteUpdateRequired('explicit-cli');
+  assert.equal((await explicit.status()).canInstall, false);
+  assert.equal((await explicit.recheck()).source, 'configured');
 });

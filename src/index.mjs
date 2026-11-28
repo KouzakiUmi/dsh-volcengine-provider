@@ -29,7 +29,11 @@ export const Config = z.object({
 });
 export function apply(ctx, config) {
   const root = config.statePath || join(homedir(), '.dsh', 'dsh-volcengine-provider', 'state.json');
-  const controller = new ArkController({ statePath: root, arkCliPath: config.arkCliPath, resolveRef: async ref => {
+  const controller = new ArkController({ statePath: root, arkCliPath: config.arkCliPath, credentialWriter: () => {
+    const credentials = ctx.get('credentials');
+    if (typeof credentials?.set !== 'function' || typeof credentials?.unset !== 'function') return undefined;
+    return { set: (ref, value) => credentials.set(credentialRef(ref), value), unset: ref => credentials.unset(credentialRef(ref)) };
+  }, resolveRef: async ref => {
     const credentials = ctx.get('credentials');
     const value = credentials ? (await credentials.resolve(credentialRef(ref)))?.value : launchEnvironmentOf(ctx).get(ref)?.value;
     return typeof value === 'string' && value.length ? value : undefined;

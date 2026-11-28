@@ -1,7 +1,7 @@
 // dsh-volcengine-provider —— 设置页（Client 侧）
 //
 // 页面职责：
-//   1. 账号管理：新增 / 编辑 / 删除账号。表单只填「凭据引用名」，页面永远拿不到明文密钥。
+//   1. 账号管理：密钥只在填写及保存请求中使用，读取账号时不回显。
 //   2. 双套餐卡片：Agent 套餐与编程套餐各自独立选择账号、拉取模型目录、刷新额度。
 //      额度随设置页可见自动轮询（打开即查、每 60 秒一次、失败退避、隐藏时暂停），
 //      结果在模块作用域留存，重开设置页先显示上次结果。
@@ -11,8 +11,7 @@
 //      套餐与模型的停用只影响路由注册，不会清掉账号选择与已保存的参数。
 //
 // 数据通道：所有交互都经由 remote.volcengineProvider.invoke({op: ...}) 单一接口往返，
-// 返回 {ok, value} 或 {ok:false, error}。协议里只可能出现凭据「引用名」，
-// 不出现任何密钥本体，因此前端天然不会回显敏感值。
+// 返回 {ok, value} 或 {ok:false, error}。读取结果只带引用及配置状态。
 //
 // 实现约束：React createElement（无 JSX）、无 Node 依赖、无第三方新增安装。
 
@@ -608,7 +607,8 @@ function normalizeLogin(value) {
     state: typeof source.state === 'string' ? source.state : 'idle',
     message: typeof source.message === 'string' ? redactSecrets(source.message) : '',
     url: typeof source.url === 'string' ? source.url : null,
-    authMode: typeof source.authMode === 'string' ? source.authMode : null
+    authMode: typeof source.authMode === 'string' ? source.authMode : null,
+    ...(source.errorKind === 'arkcli-update-required' ? { errorKind: source.errorKind } : {})
   };
 }
 
@@ -705,6 +705,10 @@ function draftFromAccount(account) {
     secretKeyRef: String(account?.secretKeyRef ?? ''),
     cliProfile: String(account?.cliProfile ?? '')
   };
+}
+
+function accountEditBaseline(account) {
+  return JSON.stringify([accountPayload(draftFromAccount(account)), account?.authMode, account?.loggedAt]);
 }
 
 // 身份只消费后端给出的安全摘要，不枚举或回显未知字段。
@@ -1835,7 +1839,7 @@ function PlanAccessPanel({ plan, context, busy, onSelect, onToggleProvider, onGo
  * @param {object} props 组件属性
  * @returns {object} 元素树
  */
-function AccountPanel({ snapshot, editor, confirmDelete, loginConfirm, login, busy, arkCliSetup, onNew, onEdit, onCancelEdit, onChangeDraft, onSave, onRequestDelete, onConfirmDelete, onCancelDelete, onRequestLogin, onConfirmLogin, onCancelLoginConfirm, onCancelLogin, onSubmitLoginCode, onUsePlan, onUseBoth }) {
+function AccountPanel({ snapshot, editor, confirmDelete, loginConfirm, login, busy, arkCliSetup, canSendCredentials, onNew, onEdit, onCancelEdit, onChangeDraft, onSave, onRequestDelete, onConfirmDelete, onCancelDelete, onRequestLogin, onConfirmLogin, onCancelLoginConfirm, onCancelLogin, onSubmitLoginCode, onUsePlan, onUseBoth }) {
   const accounts = Array.isArray(snapshot?.accounts) ? snapshot.accounts : [];
   const disabled = busy !== null;
   const loginActive = LOGIN_ACTIVE_STATES.includes(login.state);
@@ -1948,7 +1952,7 @@ function AccountPanel({ snapshot, editor, confirmDelete, loginConfirm, login, bu
       h('div', { style: style.row },
         h('button', { type: 'button', style: style.primary, disabled: loginUnavailable, onClick: () => onConfirmLogin(NEW_LOGIN_ACCOUNT) }, '确认并生成登录链接'),
         h('button', { type: 'button', style: style.btn, disabled, onClick: onCancelLoginConfirm }, '取消'))) : null,
-    editor ? h(AccountForm, { editor, busy: busy ?? (loginActive ? 'login-active' : null), onChangeDraft, onSave, onCancel: onCancelEdit }) : null,
+    editor ? h(AccountForm, { editor, busy: busy ?? (loginActive ? 'login-active' : null), canSendCredentials, canStoreCredentials: snapshot?.canStoreCredentials === true, onChangeDraft, onSave, onCancel: onCancelEdit }) : null,
     login.state === 'idle' && !login.message && !loginUrl ? null
       : ['success', 'cancelled', 'error'].includes(login.state)
         ? h(Notice, {
@@ -1998,12 +2002,12 @@ function AccountPanel({ snapshot, editor, confirmDelete, loginConfirm, login, bu
 }
 
 /**
- * 账号表单：只接受凭据引用名。
+ * 账号表单：默认输入 Key，高级设置保留已有引用。
  *
  * @param {object} props 组件属性
  * @returns {object} 元素树
  */
-function AccountForm({ editor, busy, onChangeDraft, onSave, onCancel }) {
+function AccountForm({ editor, busy, canSendCredentials, canStoreCredentials, onChangeDraft, onSave, onCancel }) {
   const draft = editor.draft;
   const disabled = busy !== null;
   const field = (label, key, placeholder) => h('label', { style: style.field },
@@ -2022,12 +2026,25 @@ function AccountForm({ editor, busy, onChangeDraft, onSave, onCancel }) {
       placeholder, autoComplete: 'off', spellCheck: false,
       onChange: (event) => onChangeDraft({ apiKeyRefs: { [plan]: event.target.value } })
     }));
+  const secretField = (key, label, ref) => h('label', { style: style.field },
+    h('span', { style: style.label }, label),
+    h('input', { type: 'password', style: style.input, disabled: disabled || !canStoreCredentials || !canSendCredentials,
+      value: draft.secrets?.[key] ?? '', placeholder: ref ? '留空保留当前配置' : '', autoComplete: 'new-password', spellCheck: false,
+      maxLength: 4096, onChange: event => onChangeDraft({ secrets: { [key]: event.target.value } }) }));
   return h('div', { className: 'vcp-editor' },
     h('div', { style: { fontWeight: 650, fontSize: 13 } }, editor.mode === 'edit' ? `编辑账号：${editor.id}` : '新增账号'),
     h('div', { className: 'vcp-fields' },
       field('账号 ID（小写字母开头）', 'id', 'default'),
       field('本地备注', 'label', '例如：个人账号')),
-    h('p', { style: style.muted }, '保存后点击「网页登录」绑定官方账号；使用 OAuth 时无需填写下方的凭据引用。'),
+    isOAuth(editor) ? h('p', { style: style.muted }, '这个账号已绑定网页登录。如要改用 API Key，请新增一个独立账号。') : h('div', null,
+      h('div', { className: 'vcp-fields' },
+        secretField('agent-plan', 'Agent Plan API Key', draft.apiKeyRefs?.['agent-plan']),
+        secretField('coding-plan', 'Coding Plan API Key', draft.apiKeyRefs?.['coding-plan'])),
+      h('div', { className: 'vcp-fields' },
+        secretField('access-key', 'IAM AccessKey（额度，可选）', draft.accessKeyRef),
+        secretField('secret-key', 'IAM SecretKey（额度，可选）', draft.secretKeyRef)),
+      h('p', { style: style.muted }, !canSendCredentials ? '请使用本机回环地址或 HTTPS 填写密钥；也可在高级配置使用已有引用。'
+        : canStoreCredentials ? '填写所用套餐的 API Key 即可推理；查额度还需 IAM AK/SK。密钥由 DSH 凭据服务保存。' : '当前宿主未提供可写凭据服务；可在高级配置填写已有引用。')),
     h('details', { className: 'vcp-details' },
       h('summary', { style: style.summary }, '高级配置：凭据引用与 CLI Profile'),
       isOAuth(editor) ? h('p', { style: style.warn }, '此账号当前使用 OAuth，编辑引用不会切换鉴权方式。模型调用与额度查询仍使用已绑定的套餐身份。') : null,
@@ -2283,21 +2300,23 @@ function VolcengineProviderSection({ client }) {
       if (stopped) return;
       // 页面隐藏时只跳过本轮读取，回前台由 visibilitychange 立即补读。
       if (typeof document !== 'undefined' && document.hidden === true) { schedule(); return; }
+      const epoch = quotaEpochRef.current;
+      const stale = () => stopped || !aliveRef.current || epoch !== quotaEpochRef.current;
       let view = null;
       try {
         view = await client.invoke({ op: 'snapshots' });
-        if (stopped || !aliveRef.current) return;
+        if (stale()) { schedule(); return; }
         if (view?.quotas) setQuotas(view.quotas);
         // Host 采集器更新了模型目录或账号元数据：revision 变化时重读整份快照（含模型列表）。
         if (view?.revision && revisionRef.current && view.revision !== revisionRef.current) void refresh();
       } catch { /* 读中间层失败不打扰用户，下一轮再读 */ }
       // 冷启动时中间层可能还是空的：补一次采集请求，Host 无快照时会等待并回填。
       for (const [plan, accountId] of active) {
-        if (!aliveRef.current || stopped) return;
+        if (stale()) { schedule(); return; }
         if (view?.quotas?.[`${accountId}:${plan}`]) continue;
         try {
           const value = await client.invoke({ op: 'quota', plan, accountId });
-          if (!aliveRef.current || stopped) return;
+          if (stale()) { schedule(); return; }
           if (value) setQuotas(previous => ({ ...previous, [`${accountId}:${plan}`]: { at: Date.now(), value } }));
         } catch { /* 采集失败等下一轮或 Host 退避后再试 */ }
       }
@@ -2539,13 +2558,31 @@ function VolcengineProviderSection({ client }) {
 
   const saveAccount = () => run('save', async () => {
     if (!editor) return;
+    if (editor.mode === 'edit' && accountEditBaseline(snapshot?.accounts?.find(account => account.id === editor.id)) !== editor.baseline) {
+      setNotice({ ok: false, text: '这个账号已在别处修改；请取消当前编辑，重新打开后再保存。' });
+      return;
+    }
     const problem = validateAccountDraft(editor.draft, snapshot?.accounts ?? [], editor.mode === 'edit' ? editor.id : null);
     if (problem) {
       setNotice({ ok: false, text: problem });
       return;
     }
+    const secrets = Object.fromEntries(Object.entries(editor.draft.secrets ?? {}).map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    const hasSecrets = Object.keys(secrets).length > 0;
+    if (hasSecrets && !client.canSendCredentials()) {
+      setNotice({ ok: false, text: '请使用本机回环地址或 HTTPS 填写密钥。' });
+      return;
+    }
+    if (Boolean(secrets['access-key']) !== Boolean(secrets['secret-key'])) {
+      setNotice({ ok: false, text: '请同时填写 IAM AccessKey 和 SecretKey。' });
+      return;
+    }
+    if (Object.values(secrets).some(value => /[\s\x00-\x1f\x7f]/u.test(value))) {
+      setNotice({ ok: false, text: '密钥不能包含空格或换行。' });
+      return;
+    }
     try {
-      const value = await client.invoke({ op: 'saveAccount', revision: snapshot.revision, account: accountPayload(editor.draft) });
+      const value = await client.invoke({ op: 'saveAccount', revision: snapshot.revision, account: accountPayload(editor.draft), ...(hasSecrets ? { secrets } : {}) });
       applySnapshot(value);
       quotaEpochRef.current += 1;
       setQuotaBusy({});
@@ -2553,7 +2590,10 @@ function VolcengineProviderSection({ client }) {
       setEditor(null);
       setNotice({ ok: true, text: '账号已保存。' });
     } catch (error) {
-      await reportSaveError(error, '保存账号失败');
+      if (hasSecrets) {
+        setNotice({ ok: false, text: '账号保存结果未确认。请检查凭据服务及刷新后的账号状态，再决定是否重试。', refresh: true });
+        await refresh();
+      } else await reportSaveError(error, '保存账号失败');
     }
   });
 
@@ -2600,6 +2640,11 @@ function VolcengineProviderSection({ client }) {
     return () => { alive = false; if (timer) clearTimeout(timer); };
   }, [client, login.jobId, login.state, applySnapshot]);
 
+  const refreshArkCliStatus = arkCliSetup.refresh;
+  react.useEffect(() => {
+    if (login.errorKind === 'arkcli-update-required') void refreshArkCliStatus();
+  }, [login.jobId, login.errorKind, refreshArkCliStatus]);
+
   // 登录成功后刷新一次整页状态。
   react.useEffect(() => {
     if (login.state !== 'success') return;
@@ -2619,7 +2664,7 @@ function VolcengineProviderSection({ client }) {
   };
 
   const openEdit = (account) => {
-    setEditor({ mode: 'edit', id: account.id, authMode: account.authMode, draft: draftFromAccount(account) });
+    setEditor({ mode: 'edit', id: account.id, authMode: account.authMode, baseline: accountEditBaseline(account), draft: draftFromAccount(account) });
     setNotice(null);
   };
 
@@ -2628,6 +2673,7 @@ function VolcengineProviderSection({ client }) {
       if (!previous) return previous;
       const draft = { ...previous.draft, ...patch };
       if (patch.apiKeyRefs) draft.apiKeyRefs = { ...previous.draft.apiKeyRefs, ...patch.apiKeyRefs };
+      if (patch.secrets) draft.secrets = { ...previous.draft.secrets, ...patch.secrets };
       return { ...previous, draft };
     });
   };
@@ -2717,7 +2763,7 @@ function VolcengineProviderSection({ client }) {
         h(AccountPanel, {
           snapshot, editor, confirmDelete, loginConfirm, login, busy, arkCliSetup,
           onNew: openNew, onEdit: openEdit, onCancelEdit: () => setEditor(null),
-          onChangeDraft: changeDraft, onSave: saveAccount,
+           canSendCredentials: client.canSendCredentials(), onChangeDraft: changeDraft, onSave: saveAccount,
           onRequestDelete: (accountId) => { setLoginConfirm(null); setConfirmDelete(accountId); },
           onConfirmDelete: (accountId) => { void removeAccount(accountId); },
           onCancelDelete: () => setConfirmDelete(null),
@@ -2749,6 +2795,19 @@ function VolcengineProviderSection({ client }) {
  * @param {object} ctx Client 上下文
  * @returns {void}
  */
+function canSendAccountCredentials() {
+  try {
+    const page = new URL(globalThis.location.href);
+    const base = new URL(globalThis.document.baseURI);
+    const transport = globalThis.__DSH_TRANSPORT__;
+    if (transport?.fetch !== undefined || transport?.rpc !== undefined) return false;
+    if (page.protocol === 'dsh-app:' && base.protocol === 'dsh-app:') {
+      return page.host === 'app' && base.host === 'app' && globalThis.dshDesktop?.protocolVersion === 1 && transport?.ownsHost === true;
+    }
+    return page.origin === base.origin && (page.protocol === 'https:' || (page.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(page.hostname)));
+  } catch { return false; }
+}
+
 export function apply(ctx) {
   const runtime = { disposed: false, service: null, unmount: null, timers: new Set(), waiters: new Set() };
   ctx.effect(installStyles, 'dsh-volcengine-provider: 设置页样式');
@@ -2818,6 +2877,7 @@ export function apply(ctx) {
 
   /** 唯一的数据出口：调用远端并把 {ok,value|error} 规整成值或异常。 */
   const invoke = async (request) => {
+    if (request.op === 'saveAccount' && request.secrets && !canSendAccountCredentials()) throw new Error('请使用本机回环地址或 HTTPS 填写密钥。');
     const service = await resolveService();
     const result = await service.invoke(request);
     if (!result || typeof result !== 'object') throw new Error('远端返回了无法识别的响应。');
@@ -2828,7 +2888,7 @@ export function apply(ctx) {
     throw new Error(typeof error === 'string' && error ? error : '远端调用失败。');
   };
 
-  const client = { invoke };
+  const client = { invoke, canSendCredentials: canSendAccountCredentials };
 
   // 3) 注册设置页分区。
   try {

@@ -18,6 +18,9 @@ export class ArkCliRuntime {
       throw error;
     }
   }
+  noteUpdateRequired(path) {
+    this.blockedPath = path;
+  }
   view(state, extra = {}) {
     return {
       state,
@@ -31,6 +34,10 @@ export class ArkCliRuntime {
     try {
       const path = await this.executable({ refresh: true });
       if (this.job) return this.view('installing');
+      if (path === this.blockedPath) return this.view('update-required', {
+        canInstall: !this.explicit && Boolean(this.release) && path !== this.managed,
+        ...(this.failure ? { message: this.failure } : {})
+      });
       return this.view('ready', { source: path === this.managed ? 'managed' : this.explicit ? 'configured' : 'host' });
     } catch (error) {
       if (this.job) return this.view('installing');
@@ -45,19 +52,24 @@ export class ArkCliRuntime {
       throw new Error('ArkCli 平台或版本已变化，请重新检测后再安装。');
     }
     const current = await this.status();
-    if (this.job || !['missing', 'failed'].includes(current.state)) return this.job ? this.view('installing') : current;
+    if (this.job || (!['missing', 'failed'].includes(current.state) && !current.canInstall)) return this.job ? this.view('installing') : current;
     this.signal?.throwIfAborted();
     this.failure = undefined;
     const controller = new AbortController();
     this.job = controller;
     const signal = this.signal ? AbortSignal.any([this.signal, controller.signal]) : controller.signal;
     void Promise.resolve().then(() => this.install({ destination: this.managed, release: this.release, signal })).then(() => {
+      this.blockedPath = undefined;
       this.resolving = undefined;
       this.onInstalled();
     }).catch(error => {
       this.failure = error.code === 'ARKCLI_INSTALL' ? error.message : 'ArkCli 安装失败，请重试。';
     }).finally(() => { this.job = undefined; });
     return this.view('installing');
+  }
+  async recheck() {
+    this.blockedPath = undefined;
+    return this.status();
   }
   cancel() {
     this.job?.abort();

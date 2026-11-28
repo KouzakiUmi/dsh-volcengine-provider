@@ -12,10 +12,10 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 15));
 const url = 'https://ark.volcengine.com/region:cn-beijing/arkcli/login?state=test-session-123456789';
 const code = 'AbCdEf1234567890-_=';
 
-async function fixture(t, onSuccess = async () => {}) {
+async function fixture(t, onSuccess = async () => {}, onUpdateRequired) {
   const home = await mkdtemp(join(tmpdir(), 'ark-oauth-test-'));
   const launches = [];
-  const oauth = new ArkOAuth({ onSuccess, timeoutMs: 1000,
+  const oauth = new ArkOAuth({ onSuccess, onUpdateRequired, timeoutMs: 1000,
     spawn: (exe, args, options) => {
       const child = new EventEmitter();
       child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); child.exitCode = null;
@@ -139,6 +139,20 @@ test('Phase 1 非零退出不会进入等待授权码状态', async t => {
   await f.phase1(`打开 ${url}`, 1);
   assert.equal(f.oauth.status().state, 'error');
   assert.equal(f.oauth.status().url, null);
+});
+
+test('ArkCli 版本限制返回固定分类且不回显原文', async t => {
+  const rejected = [];
+  const f = await fixture(t, undefined, executable => rejected.push(executable));
+  await f.start();
+  const { child } = f.launches[0];
+  child.stderr.emit('data', Buffer.from('诊断前缀\n{"ok":false,"error":{"type":"update_execution_boundary","message":"fake-secret"}}\n'));
+  await f.phase1(`打开 ${url}`, 1);
+  assert.deepEqual(rejected, ['fake']);
+  assert.equal(f.oauth.status().errorKind, 'arkcli-update-required');
+  assert.equal(f.oauth.status().url, null);
+  assert.doesNotMatch(JSON.stringify(f.oauth.status()), /fake-secret/);
+  assert.equal(f.launches.length, 1);
 });
 
 test('CLI 输出 ok:false 时即使退出码为 0 也算失败', async t => {

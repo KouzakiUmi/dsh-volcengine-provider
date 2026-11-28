@@ -1,4 +1,4 @@
-const ARKCLI_VIEW_STATES = ['ready', 'missing', 'installing', 'failed', 'unsupported', 'configured-error', 'check-error'];
+const ARKCLI_VIEW_STATES = ['ready', 'missing', 'installing', 'failed', 'unsupported', 'configured-error', 'check-error', 'update-required'];
 
 function parseArkCliView(value) {
   if (!ARKCLI_VIEW_STATES.includes(value?.state) || typeof value.platform !== 'string'
@@ -43,25 +43,27 @@ function useArkCliSetup(client, visible) {
     return () => clearTimeout(timer);
   }, [visible, view, pending, refresh]);
   return {
-    view, pending, refresh,
-    blocked: ['missing', 'failed', 'installing', 'unsupported', 'configured-error'].includes(view.state),
+    view, pending, refresh, recheck: () => command({ op: 'recheckArkCli' }),
+    blocked: ['missing', 'failed', 'installing', 'unsupported', 'configured-error', 'update-required'].includes(view.state),
     install: () => command({ op: 'installArkCli', platform: view.platform, version: view.version }),
     cancel: () => command({ op: 'cancelArkCliInstall' })
   };
 }
 
 function ArkCliSetup({ setup, disabled }) {
-  const { view, pending, refresh, install, cancel } = setup;
+  const { view, pending, recheck, install, cancel } = setup;
   if (view.state === 'ready') return view.source === 'managed'
     ? h('p', { style: style.muted, role: 'status' }, `ArkCli ${view.version} 已安装，可开始网页登录。`) : null;
   if (view.state === 'checking') return h('p', { style: style.muted, role: 'status' }, '正在检测 ArkCli…');
-  const canInstall = ['missing', 'failed'].includes(view.state);
+  const canInstall = ['missing', 'failed'].includes(view.state) || (view.state === 'update-required' && view.canInstall === true && Boolean(view.version));
   const installing = view.state === 'installing';
   const help = {
     'missing': '当前 DSH Host 未找到 ArkCli；网页登录和拉取官方模型目录需要它。',
     'failed': view.message || 'ArkCli 安装未完成。',
     'unsupported': `当前 DSH Host（${view.platform}）没有匹配的一键安装包。可在宿主内安装 ArkCli，并通过 arkCliPath 指定原生文件。`,
     'configured-error': 'arkCliPath 未指向可执行的原生文件。请修正路径，或清空它后重新检测。',
+    'update-required': canInstall ? (view.message || '当前 ArkCli 已被官方停止执行登录命令。可安装插件专用版本，不替换系统 ArkCli。')
+      : '当前 ArkCli 已被官方停止执行登录命令。请在 DSH Host 更新该 CLI，或将 arkCliPath 指向新的原生文件，再重新检测。',
     'check-error': '无法检测 ArkCli。请检查 DSH Host 的本地文件访问。',
     'offline': '暂时读不到 ArkCli 状态，请重新检测。',
     'installing': view.disconnected ? '正在重新读取 ArkCli 安装进度…' : `正在下载并校验 ArkCli ${view.version}…`
@@ -74,6 +76,6 @@ function ArkCliSetup({ setup, disabled }) {
     canInstall ? h('p', { style: style.muted }, `将从 npm 下载官方 ${view.platform} 版 ${view.version} 到当前插件的数据目录，不修改全局 PATH。`) : null,
     h('div', { className: 'vcp-actions' },
       installing ? button(cancel, '取消安装') : null,
-      canInstall ? button(install, view.state === 'failed' ? '重试安装 ArkCli' : '安装官方 ArkCli', style.primary) : null,
-      installing ? null : button(refresh, pending ? '检测中…' : '重新检测 ArkCli')));
+      canInstall ? button(install, view.state === 'update-required' ? '安装插件专用 ArkCli' : view.state === 'failed' ? '重试安装 ArkCli' : '安装官方 ArkCli', style.primary) : null,
+      installing ? null : button(recheck, pending ? '检测中…' : '重新检测 ArkCli')));
 }

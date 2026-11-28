@@ -192,6 +192,69 @@ function defaultResponder(url) {
 
 // ── planProfiles ────────────────────────────────────────────────────────────────
 
+test('direct keys are stored by the credential service and only references reach state and snapshots', async () => {
+  const { controller, credentialStore, statePath } = await setup();
+  controller.credentialWriter = () => ({
+    set: async (ref, value) => { credentialStore.values[ref] = value; },
+    unset: async ref => { delete credentialStore.values[ref]; }
+  });
+  const secrets = { 'agent-plan': 'FAKE-DIRECT-AGENT', 'coding-plan': 'FAKE-DIRECT-CODING', 'access-key': 'FAKE-DIRECT-AK', 'secret-key': 'FAKE-DIRECT-SK' };
+  const save = { op: 'saveAccount', revision: revision(controller.store.current), account: { id: 'direct', label: 'Direct' }, secrets };
+  const view = await controller.invoke(save);
+  const owner = controller.owner('direct');
+  assert.equal(view.canStoreCredentials, true);
+  assert.equal(await controller.inferenceKey(owner, 'agent-plan'), secrets['agent-plan']);
+  assert.equal(await controller.inferenceKey(owner, 'coding-plan'), secrets['coding-plan']);
+  assert.equal(credentialStore.values[owner.accessKeyRef], secrets['access-key']);
+  assert.equal(credentialStore.values[owner.secretKeyRef], secrets['secret-key']);
+  for (const value of Object.values(secrets)) {
+    assert.ok(!JSON.stringify(view).includes(value));
+    assert.ok(!(await readFile(statePath, 'utf8')).includes(value));
+  }
+  const edited = await controller.invoke({ op: 'saveAccount', revision: view.revision, account: { ...owner, label: 'Renamed' } });
+  assert.equal(edited.accounts.find(row => row.id === 'direct').apiKeyRefs['agent-plan'], owner.apiKeyRefs['agent-plan']);
+});
+
+test('a quota failure arriving after IAM rotation does not start backoff for the new keys', async () => {
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  let calls = 0;
+  const { controller } = await setup({ responder: url => ++calls === 1 ? pending : defaultResponder(url) });
+  const oldQuota = controller.invoke({ op: 'quota', plan: 'agent-plan', accountId: 'default' });
+  await waitFor(() => calls === 1);
+  try {
+    await controller.invoke({ op: 'saveAccount', revision: revision(controller.store.current), account: {
+      ...controller.owner('default'), accessKeyRef: 'VOLC_SECRETKEY', secretKeyRef: 'VOLC_ACCESSKEY'
+    } });
+  } finally { release(jsonResponse({}, { ok: false, status: 403 })); }
+  assert.match((await oldQuota).error, /账号配置已改变/);
+  assert.equal(controller.quotaFailures.size, 0);
+  assert.equal((await controller.invoke({ op: 'quota', plan: 'agent-plan', accountId: 'default' })).state, 'ok');
+  assert.equal(calls, 2);
+});
+
+test('partial credential write rolls back generated references and leaves existing account settings intact', async () => {
+  const { controller, credentialStore, statePath } = await setup();
+  const original = { ...credentialStore.values };
+  let count = 0;
+  controller.credentialWriter = () => ({
+    set: async (ref, value) => {
+      credentialStore.values[ref] = value;
+      if (++count === 2) throw new Error('sensitive storage error');
+    }, unset: async ref => { delete credentialStore.values[ref]; }
+  });
+  const rev = revision(controller.store.current);
+  const request = { op: 'saveAccount', revision: rev, account: { ...controller.owner('default') },
+    secrets: { 'agent-plan': 'FAKE-DIRECT-AGENT', 'coding-plan': 'FAKE-DIRECT-CODING' } };
+  await assert.rejects(controller.invoke({ ...request, revision: 'stale' }), /设置已改变/);
+  await assert.rejects(controller.invoke({ ...request, secrets: { 'access-key': 'FAKE-UNPAIRED' } }), /同时填写/);
+  assert.equal(count, 0);
+  await assert.rejects(controller.invoke(request), error => /凭据服务/.test(error.message) && !/sensitive/.test(error.message));
+  assert.deepEqual(credentialStore.values, original);
+  assert.equal(revision(controller.store.current), rev);
+  assert.equal(existsSync(statePath), false);
+});
+
 test('planProfiles 只接受已知订阅类型的 profile', () => {
 	const profiles = planProfiles({
 		profiles_summary: [

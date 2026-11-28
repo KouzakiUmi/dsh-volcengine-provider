@@ -25,11 +25,11 @@ dsh plugin --profile web add dsh-volcengine-provider
 `web` 是示例 Profile，请替换为实际目标；Desktop 使用桌面壳集成的 DSH CLI。也可从 [GitHub Actions](https://github.com/KouzakiUmi/dsh-volcengine-provider/actions/workflows/ci.yml) 或 [Releases](https://github.com/KouzakiUmi/dsh-volcengine-provider/releases) 下载插件包安装。
 
 1. 打开 **设置 → 火山方舟 Provider → 账号与登录**。如提示未找到 CLI，先点 **安装官方 ArkCli**。随后点击 **网页登录**；已有账号时可展开 **管理账号**，再点击 **登录其他账号**。
-2. 确认后设置页展示官方 CLI 输出的登录链接；在任意设备浏览器打开链接完成官方 SSO，复制页面给出的 base64 授权码，回到设置页粘贴提交，由官方 CLI 完成登录。凭据引用接入则使用 **新增账号**。
+2. 确认后设置页展示官方 CLI 输出的登录链接；在任意设备浏览器完成 SSO，再把页面给出的授权码粘贴回设置页。如果已有套餐 API Key，可直接 **新增账号** 填 Key，不必网页登录。
 3. 在账号卡片点击 **用于 Agent套餐 / 用于 编程套餐**，或在套餐卡片分别选择账号与启停。查看模型列表，按需拉取官方目录；额度与模型目录由 Host 后台采集，打开设置即显示中间层快照，需要立刻重拉时点 **刷新额度**，需要立即更新模型时点 **拉取模型**。
 4. 在 DSH 模型选择器中选择对应路由，开始使用。
 
-两段式登录使用当前 DSH Host 上支持 `arkcli auth login volc-sso --no-browser` 的官方 [ArkCli](https://github.com/volcengine/ark-cli)。插件优先复用已有 CLI；一键安装写入插件数据目录，不改全局 PATH。手机或远程连接按实际运行 DSH Host 的环境检测。详细配置见[安装与检测说明](docs/usage.md#找不到-cli)。
+两段式登录使用当前 DSH Host 上支持 `arkcli auth login volc-sso --no-browser` 的官方 [ArkCli](https://github.com/volcengine/ark-cli)。未指定路径且没有插件专用副本时，插件复用宿主已有 CLI。遇到官方版本限制时，可在设置页安装插件专用副本，不改全局 PATH。手机或远程连接按实际运行 DSH Host 的环境检测。详细配置见[安装与检测说明](docs/usage.md#找不到-cli)。
 
 ## 功能介绍
 
@@ -52,7 +52,7 @@ Agent Plan 与 Coding Plan 各有独立的启用开关、账号选择、模型�
 
 支持新增、编辑、删除账号，并为两套套餐分别选择账号。登录复用官方 ArkCli OAuth 的 `--no-browser` 两段式：设置页生成并校验官方登录链接、粘贴授权码，页面提供登录进度、取消和结果提示；授权码只在内存传给 CLI 子进程，不落盘、不进日志。每个账号使用独立的 CLI 身份目录。
 
-已有 API Key 的用户可沿用 DSH 凭据服务或启动环境中的引用名。OAuth 与凭据引用两种方式的配置见[账号与凭据](docs/usage.md#两种接入方式)。
+**新增账号**可直接填写两套套餐的 API Key。需要查询额度时可另外填写 IAM AK/SK。密钥由 DSH 凭据服务保存；已有引用配置仍可在高级设置使用。详见[账号与凭据](docs/usage.md#两种接入方式)。
 
 ### 拉取套餐模型
 

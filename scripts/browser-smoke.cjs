@@ -41,7 +41,10 @@ const screenshot = path.resolve(process.env.DSH_TEST_SCREENSHOT || 'test-output/
         }
       }, theme);
     };
-    await page.setContent('<!doctype html><html><head><base href="http://fixture.local/"></head><body><div id="root"></div></body></html>');
+    await context.route('http://localhost/vcp-offline-fixture', route => route.fulfill({
+      contentType: 'text/html', body: '<!doctype html><html><head><base href="http://localhost/"></head><body><div id="root"></div></body></html>'
+    }));
+    await page.goto('http://localhost/vcp-offline-fixture');
     // Controlled DSW theme tokens: this is an offline fixture, not the running host.
     // The host flags its dark theme on <body data-ds-dark-theme> and feeds the state
     // secondary aliases; the fixture mirrors both signals so native control color
@@ -69,6 +72,7 @@ const screenshot = path.resolve(process.env.DSH_TEST_SCREENSHOT || 'test-output/
       document.body.innerHTML = '<main id="fixture-root" style="max-width:1000px;margin:24px auto;font:14px system-ui"></main>';
       const state = {
         revision: 'fixture',
+        canStoreCredentials: true,
         accounts: [{ id: 'default', label: '测试账号（假数据）', apiKeyRefs: { 'agent-plan': 'AGENT_REF', 'coding-plan': 'CODING_REF' }, accessKeyRef: 'AK_REF', secretKeyRef: 'SK_REF', hasApiKeys: { 'agent-plan': true, 'coding-plan': true }, hasQuotaKeys: true, authMode: 'references' }],
         active: { 'agent-plan': 'default', 'coding-plan': 'default' },
         enabled: { 'agent-plan': true, 'coding-plan': true },
@@ -87,7 +91,7 @@ const screenshot = path.resolve(process.env.DSH_TEST_SCREENSHOT || 'test-output/
         window.fixtureCalls.push(request.op);
         window.fixtureRequests.push(structuredClone(request));
         if (window.fixtureFailOps && window.fixtureFailOps.has(request.op)) throw new Error('离线测试：故意失败');
-        if (request.op === 'arkCliStatus') return { ok: true, value: structuredClone(window.fixtureArkCli) };
+        if (request.op === 'arkCliStatus' || request.op === 'recheckArkCli') return { ok: true, value: structuredClone(window.fixtureArkCli) };
         if (request.op === 'installArkCli') {
           if (request.platform !== window.fixtureArkCli.platform || request.version !== window.fixtureArkCli.version) throw new Error('ArkCli 发行信息不匹配');
           window.fixtureArkCli.state = 'installing';
@@ -520,6 +524,25 @@ const screenshot = path.resolve(process.env.DSH_TEST_SCREENSHOT || 'test-output/
     await page.getByText('ArkCli 1.0.70 已安装，可开始网页登录。', { exact: true }).waitFor();
     assert.equal(await webLogin.isEnabled(), true);
     assert.equal(await page.evaluate(() => window.fixtureCalls.filter(op => op === 'startLogin').length), loginCallsBeforeInstall, 'Installation must not start login');
+    await page.evaluate(() => Object.assign(window.fixtureArkCli, { state: 'update-required', canInstall: true }));
+    await accountsTab.click();
+    await quotaTab.click();
+    await accountsTab.click();
+    const privateInstall = page.getByRole('button', { name: '安装插件专用 ArkCli', exact: true });
+    await privateInstall.waitFor();
+    assert.equal(await webLogin.isDisabled(), true);
+    await privateInstall.click();
+    await page.getByText(/正在下载并校验 ArkCli/).waitFor();
+    await page.evaluate(() => Object.assign(window.fixtureArkCli, { state: 'ready', source: 'managed' }));
+    await page.getByText('ArkCli 1.0.70 已安装，可开始网页登录。', { exact: true }).waitFor();
+    await page.getByRole('button', { name: '新增账号', exact: true }).click();
+    const apiKey = page.getByLabel('Agent Plan API Key', { exact: true });
+    assert.equal(await apiKey.getAttribute('type'), 'password');
+    assert.equal(await apiKey.inputValue(), '');
+    await apiKey.fill('FAKE-ONLY');
+    assert.equal(await page.locator('.vcp-editor').evaluate(el => el.scrollWidth <= el.clientWidth + 1), true, 'Key form fits the narrow column');
+    await page.getByRole('button', { name: '取消', exact: true }).click();
+    assert.equal(await page.evaluate(() => window.fixtureRequests.some(request => request.secrets)), false, 'Cancelled input must not be submitted');
     console.log('ArkCli setup smoke passed: host platform, explicit install, cancel, retry and login availability at 390px.');
     assert.equal(await accountsDisclosure.evaluate(node => node.open), true, '没有账号时账号区应始终展开');
     assert.equal((await disclosureSummary.innerText()).trim(), '添加账号', '没有账号时摘要应提示添加账号');

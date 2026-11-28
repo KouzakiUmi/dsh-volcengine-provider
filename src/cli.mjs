@@ -42,6 +42,7 @@ export async function locateCli(explicit, { managed, env = process.env, home = h
     }
     return explicit;
   }
+  if (managed && await executableFile(managed)) return managed;
   const release = arkCliRelease();
   const windows = process.platform === 'win32';
   const command = windows ? 'arkcli.exe' : 'arkcli';
@@ -64,7 +65,7 @@ export async function locateCli(explicit, { managed, env = process.env, home = h
       candidates.push(...packageBinaries(manifest, release), join(root, release.name, 'bin', release.filename));
     }
   }
-  candidates.push(...directories.map(dir => join(dir, command)), userBin && join(userBin, command), managed);
+  candidates.push(...directories.map(dir => join(dir, command)), userBin && join(userBin, command));
   for (const path of new Set(candidates)) if (path && await executableFile(path)) return path;
   throw cliUnavailable('ARKCLI_MISSING', '当前 DSH Host 未找到官方 ArkCli；请在账号设置安装或指定 arkCliPath');
 }

@@ -244,7 +244,7 @@ export class StateStore {
 		this.queue = operation.catch(() => {});
 		return operation;
 	}
-	mutate(expectedRevision, change, { signal } = {}) {
+	mutate(expectedRevision, change, { signal, stage } = {}) {
 		const operation = this.queue.then(async () => {
 			signal?.throwIfAborted();
 			if (expectedRevision !== revision(this.current)) throw new Error('设置已改变，请刷新后重试');
@@ -259,6 +259,7 @@ export class StateStore {
 				throw error;
 			}
 			const temp = `${this.path}.${process.pid}.${randomUUID()}.tmp`;
+			let rollback;
 			try {
 				signal?.throwIfAborted();
 				let disk = null;
@@ -268,10 +269,12 @@ export class StateStore {
 					throw new Error('设置已改变，请刷新后重试');
 				}
 				await writeFile(temp, JSON.stringify(next, null, 2) + '\n', { mode: 0o600, signal });
+				rollback = await stage?.();
 				signal?.throwIfAborted();
 				await rename(temp, this.path);
 				this.diskRevision = revision(next);
 			} catch (error) {
+				await rollback?.();
 				await rm(temp, { force: true }).catch(() => {});
 				throw error;
 			} finally {
