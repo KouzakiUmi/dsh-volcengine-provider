@@ -418,7 +418,7 @@ test('quota 缓存命中，force 才重新请求', async () => {
 	assert.equal(fetchCalls.length, 2, 'force 应重新请求');
 });
 
-test('force 额度刷新失败后不得回退到此前成功缓存', async () => {
+test('force 额度刷新失败时保留上次成功窗口并标注刷新原因', async () => {
 	let broken = false;
 	const { controller, fetchCalls } = await setup({ responder: url => {
 		if (broken) throw new Error('network');
@@ -426,10 +426,37 @@ test('force 额度刷新失败后不得回退到此前成功缓存', async () =>
 	} });
 	assert.equal((await controller.quota('coding-plan', 'default', false)).state, 'ok');
 	broken = true;
-	assert.equal((await controller.quota('coding-plan', 'default', true)).state, 'error');
-	assert.equal((await controller.quota('coding-plan', 'default', false)).state, 'error');
-	// 失败结果同样缓存 60 秒：轮询重试不会反复发起查询，也不会回退到旧的成功数据。
+	const forced = await controller.quota('coding-plan', 'default', true);
+	// 失败不覆盖已有窗口：仍显示上次成功数据，并附刷新失败原因。
+	assert.equal(forced.state, 'ok');
+	assert.equal(forced.windows.length, 1);
+	assert.ok(forced.refreshError, '应附刷新失败原因');
+	assert.ok(forced.refreshFailedAt);
+	assert.equal((await controller.quota('coding-plan', 'default', false)).state, 'ok');
+	// 失败结果与旧窗口一起缓存；轮询重试不会立即再发请求。
 	assert.equal(fetchCalls.length, 2);
+});
+
+test('额度失败退避首档 60 秒，随后 120 / 240 / 480 秒封顶', async () => {
+	const { controller } = await setup({ responder: () => { throw new Error('network'); } });
+	const delays = [];
+	for (let index = 0; index < 5; index += 1) {
+		await controller.quota('agent-plan', 'default', true);
+		const entry = controller.quotaFailures.get('default:agent-plan');
+		delays.push((entry.until - Date.now()) / 1000);
+	}
+	const expected = [60, 120, 240, 480, 480];
+	delays.forEach((value, index) => assert.ok(Math.abs(value - expected[index]) <= 2, `第 ${index + 1} 次退避应为 ${expected[index]} 秒，实际 ${value}`));
+});
+
+test('异常 refresh_token exp 只让到期时间未知，不影响设置读取', async () => {
+	const { controller, dir } = await setup();
+	const homeId = '11111111-2222-3333-4444-555555555555';
+	const payload = Buffer.from(JSON.stringify({ exp: 1e300 })).toString('base64url');
+	const identityDir = join(dir, 'accounts', 'default', 'sessions', homeId, '.arkcli', 'identities', 'one');
+	await mkdir(identityDir, { recursive: true });
+	await writeFile(join(identityDir, 'token.json'), JSON.stringify({ refresh_token: `h.${payload}.s` }));
+	assert.equal(await controller.oauthExpiry({ id: 'default' }, { homeId, loggedAt: 'x' }), null);
 });
 
 test('quota 缓存按账号与订阅隔离', async () => {

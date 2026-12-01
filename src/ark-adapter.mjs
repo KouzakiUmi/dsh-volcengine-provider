@@ -54,6 +54,26 @@ function carriesToolCall(chunk) {
 }
 
 /**
+ * 取 Core 失败里可序列化的结构化字段，供重新抛出时保留。
+ * `offloadImages` 是宿主 `compaction-image-offload` 自动卸载最旧图片并重试的唯一依据；
+ * 丢掉它，`IMAGE_OFFLOAD_REQUIRED` 就会从可恢复信号退化成整轮失败。`status`、
+ * `providerRetryAfterMs`、`requestId` 分别影响重试等待与诊断。这里按 Core `LlmError`
+ * 构造函数的校验口径挑选，字段非法或读取抛错时整体放弃，绝不把坏值带进新错误。
+ */
+function carriedFailure(error) {
+  try {
+    const failure = error?.failure;
+    if (failure === null || typeof failure !== 'object' || Array.isArray(failure)) return undefined;
+    const carried = {};
+    if (Number.isInteger(failure.status) && failure.status >= 100 && failure.status <= 599) carried.status = failure.status;
+    if (Number.isFinite(failure.providerRetryAfterMs) && failure.providerRetryAfterMs > 0) carried.providerRetryAfterMs = failure.providerRetryAfterMs;
+    if (typeof failure.requestId === 'string' && failure.requestId.length > 0) carried.requestId = failure.requestId;
+    if (Number.isSafeInteger(failure.offloadImages) && failure.offloadImages > 0) carried.offloadImages = failure.offloadImages;
+    return Object.keys(carried).length > 0 ? carried : undefined;
+  } catch { return undefined; }
+}
+
+/**
  * Build an isolated public PiAiAdapter composition for one route generation.
  * deps supplies LlmAdapter, LlmError, PiAiAdapter, InMemoryCredentialStore,
  * anthropicMessagesApi and optionally the Core's public resolveRetryPolicy.
@@ -246,7 +266,7 @@ export function createArkAdapter(deps, config) {
     const message = redact(typeof error?.message === 'string' ? error.message : '方舟模型请求失败', key);
     if (error?.name === 'AbortError' || error?.name === 'TimeoutError') return new DOMException(message, error.name);
     const code = typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(error.code) ? error.code : 'ARK_TRANSPORT_ERROR';
-    return new LlmError(message, code);
+    return new LlmError(message, code, carriedFailure(error));
   };
   class ArkAdapter extends LlmAdapter {
     providerInfo(provider) { ensureLive(); own(provider); return metadata.providerInfo(provider); }

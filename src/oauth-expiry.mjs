@@ -4,6 +4,9 @@
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+/** Date 可表示的最大毫秒时间戳；超出后 toISOString() 会抛 RangeError。 */
+const MAX_DATE_MS = 8.64e15;
+
 /**
  * 解读 JWT 的到期时间；只取 exp claim，任何非法输入返回 null。
  *
@@ -18,7 +21,9 @@ export function refreshTokenExpiry(token) {
     const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
     const exp = payload?.exp;
     if (typeof exp !== 'number' || !Number.isFinite(exp) || exp <= 0) return null;
-    return exp * 1000;
+    const ms = exp * 1000;
+    // 只接受 Date 能表示的有限时间；损坏或恶意的 exp 不能变成 RangeError。
+    return Number.isFinite(ms) && ms > 0 && ms <= MAX_DATE_MS ? ms : null;
   } catch { return null; }
 }
 

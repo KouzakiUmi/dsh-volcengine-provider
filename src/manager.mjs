@@ -216,7 +216,11 @@ export class ArkController {
     const key = revision({ id: owner.id, homeId: binding.homeId ?? null, loggedAt: binding.loggedAt });
     if (this.expiryCache.has(key)) return this.expiryCache.get(key);
     const expiry = await readOAuthExpiry(this.homeFor(owner, binding));
-    const value = expiry === null ? null : new Date(expiry).toISOString();
+    // 损坏的 exp 可能超出 Date 范围（toISOString 会抛 RangeError）；此时按“未知”处理，
+    // 绝不能让它把整份设置读取拖垮。
+    const value = expiry === null || !Number.isFinite(expiry) || expiry <= 0 || expiry > 8.64e15
+      ? null
+      : new Date(expiry).toISOString();
     if (!this.disposed) this.expiryCache.set(key, value);
     return value;
   }
@@ -259,13 +263,13 @@ export class ArkController {
   }
   /**
    * Client 读额度：有中间层快照就直接返回，过期只在后台补采，读取本身不等上游。
-   * force=true 才清掉快照并立即重采（对应「刷新额度」）。
+   * force=true 忽略 TTL 与失败退避立即重采（对应「刷新额度」）；旧快照保留，
+   * 采集失败时由 mergeQuotaSnapshot 附上原因并继续展示上次窗口。
    */
   async quota(plan, id, force) {
     assertPlan(plan); this.owner(id);
     const key = `${id}:${plan}`;
     const fingerprint = this.quotaFingerprint(id);
-    if (force) this.quotaSnapshots.delete(key);
     const entry = force ? undefined : this.quotaSnapshots.get(key, fingerprint);
     if (entry) {
       if (Date.now() - entry.at >= QUOTA_TTL) void this.collectQuota(plan, id).catch(() => {});
@@ -345,10 +349,11 @@ export class ArkController {
       if (this.disposed || generation !== this.cacheGeneration || fingerprint !== this.quotaFingerprint(id)) return { ...base, state: 'error', windows: [], error: '账号配置已改变，请刷新额度' };
       const merged = this.mergeQuotaSnapshot(key, fingerprint, value);
       this.quotaSnapshots.set(key, fingerprint, merged);
-      if (merged.state === 'ok') this.quotaFailures.delete(key);
+      // 合并后的 state 可能是上次成功的 ok（保留窗口）；退避与否必须看本次采集结果。
+      if (value.state === 'ok') this.quotaFailures.delete(key);
       else {
-        const count = Math.min((this.quotaFailures.get(key)?.count ?? 0) + 1, 3);
-        this.quotaFailures.set(key, { count, until: Date.now() + QUOTA_TTL * Math.min(2 ** count, QUOTA_BACKOFF_MAX), value: structuredClone(merged) });
+        const count = Math.min((this.quotaFailures.get(key)?.count ?? 0) + 1, 4);
+        this.quotaFailures.set(key, { count, until: Date.now() + QUOTA_TTL * Math.min(2 ** (count - 1), QUOTA_BACKOFF_MAX), value: structuredClone(merged) });
       }
       return structuredClone(merged);
     });

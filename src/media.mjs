@@ -244,13 +244,29 @@ function decodeDataUri(trimmed, maxBytes) {
  */
 async function readAttachmentBytes(attachments, attachment, { maxBytes, signal, resolveAttachment } = {}) {
   const label = attachment.attachmentId ?? attachment.shortId;
-  let bytes, mediaType, ref;
+  let bytes, mediaType, ref = attachment.ref;
   if (typeof resolveAttachment === 'function') {
     const found = await resolveAttachment(attachment);
     if (found?.bytes instanceof Uint8Array && found.bytes.byteLength > 0) {
       bytes = found.bytes;
       mediaType = sniffMediaType(found.bytes) ?? found.mediaType;
+      ref = found.ref ?? ref;
+    } else if (found?.ref) {
+      // resolver 只补全出引用（宿主缺 readImage 时）：仍交给下面的附件服务读取，
+      // 不能因为没带 bytes 就把已经解析到的 ref 丢掉。
       ref = found.ref;
+    }
+  }
+  if (!bytes && ref && typeof ref === 'object' && typeof attachments?.readImage === 'function') {
+    try {
+      const stored = await attachments.readImage(ref, signal);
+      const data = stored?.data;
+      if (data instanceof Uint8Array && data.byteLength > 0) {
+        bytes = data;
+        mediaType = sniffMediaType(data) ?? ref.mediaType ?? 'image/png';
+      }
+    } catch (error) {
+      throw new Error(`附件 ${ref.attachmentId ?? label} 读取失败：${error?.message ?? error}`);
     }
   }
   if (!bytes) {
@@ -258,20 +274,6 @@ async function readAttachmentBytes(attachments, attachment, { maxBytes, signal, 
       throw new Error(`附件短摘要 ${attachment.shortId} 无法定位；请给出完整 sha256（共 64 位十六进制）或改用 session-latest`);
     }
     if (!attachments) throw new Error('引用会话附件需要宿主附件服务，当前上下文不可用');
-    if (attachment.ref && typeof attachment.ref === 'object' && typeof attachments.readImage === 'function') {
-      try {
-        const stored = await attachments.readImage(attachment.ref, signal);
-        const data = stored?.data;
-        if (data instanceof Uint8Array && data.byteLength > 0) {
-          bytes = data;
-          mediaType = sniffMediaType(data) ?? attachment.ref.mediaType ?? 'image/png';
-        }
-      } catch (error) {
-        throw new Error(`附件 ${attachment.attachmentId} 读取失败：${error?.message ?? error}`);
-      }
-    }
-  }
-  if (!bytes) {
     throw new Error(`附件 ${label} 无法读取：需要会话历史中的完整图片引用或可复制的 attachment={…}；也可以改用 session-latest、本地路径或 https URL`);
   }
   if (bytes.byteLength > maxBytes) throw new Error(`附件 ${label} 为 ${bytes.byteLength} 字节，超过 ${maxBytes} 上限`);

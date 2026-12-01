@@ -73,6 +73,16 @@ test('损坏或版本不符的快照文件被丢弃，不影响后续写入', as
   assert.ok(reloaded.get('default:plan', 'f'), '丢弃损坏文件后仍可正常写入');
 });
 
+test('at 为非有限值的快照条目被丢弃，避免条目永不过期', async () => {
+  const dir = await tempDir();
+  const path = join(dir, 'quota-snapshot.json');
+  // JSON 的 1e999 会被解析为 Infinity；typeof 仍是 number，必须显式拒绝。
+  await writeFile(path, '{"version":1,"entries":{"default:agent-plan":{"fingerprint":"f","at":1e999,"value":{"state":"ok","windows":[]}}}}');
+  const store = new QuotaSnapshotStore({ path });
+  await store.load();
+  assert.equal(store.get('default:agent-plan', 'f'), undefined);
+});
+
 test('prune 只保留有效条目，close 后不再落盘', async () => {
   const dir = await tempDir();
   const path = join(dir, 'quota-snapshot.json');

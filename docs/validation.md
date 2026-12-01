@@ -1,5 +1,23 @@
 # 验证记录
 
+## 额度、登录态与 CLI 失败路径加固
+
+- 手动「刷新额度」不再先删除旧快照：`force` 只绕过 TTL 与退避，采集失败由 `mergeQuotaSnapshot` 保留上次窗口并附 `refreshError`。隔离探针确认失败后仍返回 `state=ok`、原窗口与刷新原因；对应测试改为「force 额度刷新失败时保留上次成功窗口并标注刷新原因」。
+- 额度失败退避修正为 60 → 120 → 240 → 480 秒封顶（原实现首档是 120 秒）。新增测试直接读取 `quotaFailures.until` 校验四档延迟。
+- `refreshTokenExpiry` 与 `ArkController.oauthExpiry` 拒绝超出 Date 范围的 `exp`：损坏或恶意的 token 只让到期时间显示为未知，不会让整份设置读取抛 `RangeError`。新增模块级与控制器级测试。
+- 额度快照加载要求 `at` 为有限正数：JSON 的 `1e999` 会解析成 `Infinity`，旧实现会让条目永不过期；现在整条丢弃。
+- ArkCli 安装取消改用 `ARKCLI_CANCELLED`，运行时回到 `missing` 而不是 `failed`；测试覆盖「取消后仍可直接重试安装」。
+- 参考图读取在 resolver 只补全引用、不返回字节时，仍把该引用交给宿主 `readImage`，不再丢弃已解析的 ref。
+- `ArkCli.run` 识别退出码 0 的 `{"ok":false}` 并按结构化错误分类；新增 `test/cli.test.mjs` 覆盖该分支、正常 JSON 与 `--plain` 输出。
+- 回归：`node scripts/check.mjs`、构建、Node 507 项与 Python 10 项全部通过。
+
+## 图片预算失败的结构化字段透传
+
+- 静态核对宿主 `DSH NEXT` 打包产物：`IMAGE_OFFLOAD_REQUIRED` 由 `@deepseek-ai/dsh-llm-pi-ai` 的 `requestImageBudgetFailure()` 通过 `LlmError.fromFailure({ code, message, offloadImages })` 抛出；`@deepseek-ai/dsh-compaction-image-offload` 只在 `failure.offloadImages !== undefined` 时记录 `image/offload` 并重试，且该重试不占提供方重试预算。
+- 缺陷与修复：适配器流式出口的 `safeError()` 曾用 `new LlmError(message, code)` 重建错误，丢掉整个 `failure`，宿主的自动卸载因此失效、整轮以该错误结束。现按 Core 校验口径保留 `offloadImages`、`status`、`providerRetryAfterMs`、`requestId`，`message` 仍使用脱敏后的版本。
+- 本地复现（非运行中宿主）：用仓库真实 `createArkAdapter` 与带 `failure` 的 `LlmError` 桩，修复前 `offloadImages` 丢失，修复后保留；`node --test test/ark-adapter.test.mjs` 30 项、全量 501 项与 Python 10 项通过。
+- 未覆盖：未在运行中的 DSH 会话里构造超预算请求做端到端复核。
+
 ## 图片原文件路由接入宿主准入
 
 - 静态核对宿主 `DSH NEXT`（Core `0.2.2-rc.5`）：`@deepseek-ai/dsh-client-connection` 的 `HostConnectionHandle.requestRejection(request)` 返回 `401 | 403 | undefined`，先做 Host/Origin 围栏再校验浏览器或 API 凭据；官方 `dsh-host-open-in-app` 的每条 `webServer.register` 路由、`dsh-experimental-inspector` 的 upgrade 路由都先调用它。

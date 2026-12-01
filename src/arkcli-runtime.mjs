@@ -63,6 +63,11 @@ export class ArkCliRuntime {
       this.resolving = undefined;
       this.onInstalled();
     }).catch(error => {
+      // 用户取消（或插件卸载）不是安装失败：回到“未安装/可安装”，不要给出重试失败态。
+      if (error.code === 'ARKCLI_CANCELLED' || controller.signal.aborted || this.signal?.aborted === true) {
+        this.failure = undefined;
+        return;
+      }
       this.failure = error.code === 'ARKCLI_INSTALL' ? error.message : 'ArkCli 安装失败，请重试。';
     }).finally(() => { this.job = undefined; });
     return this.view('installing');

@@ -114,6 +114,14 @@ export function classifyCliFailure(failure) {
   if (/timeout|timed\s*out|ETIMEDOUT|ECONN|EAI_AGAIN|ENOTFOUND|网络|连接失败/i.test(text)) return 'network';
   return 'unknown';
 }
+/** 把结构化 CLI 失败包成调用方既有分类（不保留原始输出）。 */
+function cliFailureError(failure, networkHint = false) {
+  const wrapped = new Error('ArkCli 操作失败；请检查登录、网络和 CLI 版本（原始输出已隐藏）');
+  wrapped.arkFailure = failure;
+  const kind = classifyCliFailure(failure);
+  wrapped.arkKind = kind === 'unknown' && networkHint ? 'network' : kind;
+  return wrapped;
+}
 export class ArkCli {
   constructor({ executable, home, exec = execFile, spawnImpl = spawn }) { Object.assign(this, { executable, home, exec, spawnImpl }); }
   async run(args, { signal, timeout = 30000, plain = false } = {}) {
@@ -124,14 +132,17 @@ export class ArkCli {
           if (signal?.aborted) { reject(new Error('ArkCli 操作已取消')); return; }
           // CLI 的失败 JSON 通常在 stderr；execFile 的 error 同时带 stdout/stderr 原文。
           const failure = parseCliFailure(error.stderr) ?? parseCliFailure(error.stdout) ?? parseCliFailure(stdout);
-          const wrapped = new Error('ArkCli 操作失败；请检查登录、网络和 CLI 版本（原始输出已隐藏）');
-          wrapped.arkFailure = failure;
-          const kind = classifyCliFailure(failure);
-          wrapped.arkKind = kind === 'unknown' && (error.killed || error.code === 'ETIMEDOUT' || error.code === 'ABORT_ERR') ? 'network' : kind;
-          reject(wrapped);
+          reject(cliFailureError(failure, error.killed || error.code === 'ETIMEDOUT' || error.code === 'ABORT_ERR'));
           return;
         }
-        try { resolve(plain ? stdout.trim() : parseJsonOutput(stdout)); } catch (error) { reject(error); }
+        try {
+          // 官方 CLI 的部分失败分支会以退出码 0 返回 `{"ok":false,...}`；
+          // 与 oauth 的两段式命令保持一致，不能把它当成成功结果解析（--plain 也一样）。
+          const failure = parseCliFailure(stdout);
+          if (failure) { reject(cliFailureError(failure)); return; }
+          if (plain) { resolve(stdout.trim()); return; }
+          resolve(parseJsonOutput(stdout));
+        } catch (error) { reject(error); }
       });
     });
   }

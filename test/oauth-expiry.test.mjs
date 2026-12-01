@@ -52,6 +52,8 @@ test('refreshTokenExpiry 对非法输入一律返回 null', () => {
 	assert.equal(refreshTokenExpiry(fakeJwt({ exp: 0 })), null);
 	assert.equal(refreshTokenExpiry(fakeJwt({ exp: -5 })), null);
 	assert.equal(refreshTokenExpiry(fakeJwt({ exp: Infinity })), null);
+	// 超出 Date 可表示范围：不能让调用方在 toISOString() 上抛 RangeError。
+	assert.equal(refreshTokenExpiry(fakeJwt({ exp: 1e300 })), null);
 	assert.equal(refreshTokenExpiry('a.!!!invalid-base64!!!.c'), null);
 });
 

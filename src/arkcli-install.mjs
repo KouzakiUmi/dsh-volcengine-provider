@@ -17,6 +17,8 @@ export function managedArkCliPath(statePath, release) {
 }
 
 function installError(message) { return Object.assign(new Error(message), { code: 'ARKCLI_INSTALL' }); }
+/** 用户主动取消：与真实安装失败区分，调用方据此回到“未安装”而不是“失败”。 */
+function installCancelled() { return Object.assign(new Error('ArkCli 安装已取消。'), { code: 'ARKCLI_CANCELLED' }); }
 
 async function download(release, fetchImpl, signal) {
   let response;
@@ -105,8 +107,9 @@ export async function installManagedArkCli({ destination, release, fetchImpl = g
     }
   } catch (error) {
     if (timeout.aborted) throw installError('ArkCli 安装超时，请检查 DSH Host 网络后重试。');
-    if (signal.aborted) throw installError('ArkCli 安装已取消。');
-    if (error.code === 'ARKCLI_INSTALL') throw error;
+    // signal 同时包含调用方取消与卸载；这两种情况都不是安装失败。
+    if (signal.aborted) throw installCancelled();
+    if (error.code === 'ARKCLI_INSTALL' || error.code === 'ARKCLI_CANCELLED') throw error;
     throw installError('无法在当前 DSH Host 的插件数据目录安装 ArkCli；请检查目录权限和可用空间。');
   } finally {
     if (stage) await rm(stage, { recursive: true, force: true }).catch(() => {});

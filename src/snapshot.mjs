@@ -34,7 +34,9 @@ export class QuotaSnapshotStore {
       const parsed = JSON.parse(await readFile(this.path, 'utf8'));
       if (!parsed || parsed.version !== SNAPSHOT_VERSION || !parsed.entries || typeof parsed.entries !== 'object') return;
       for (const [key, raw] of Object.entries(parsed.entries)) {
-        if (!raw || typeof raw !== 'object' || typeof raw.fingerprint !== 'string' || typeof raw.at !== 'number') continue;
+        // JSON 的 1e999 会解析成 Infinity；非有限或非正的 at 会让条目永远“新鲜”，必须丢弃。
+        if (!raw || typeof raw !== 'object' || typeof raw.fingerprint !== 'string'
+          || !Number.isFinite(raw.at) || raw.at <= 0) continue;
         const value = cleanValue(raw.value);
         if (!value) continue;
         this.entries.set(key, { fingerprint: raw.fingerprint, at: raw.at, value });

@@ -150,7 +150,8 @@ test('read-only checks do not install; a Host job is single-flight, cancelable a
   assert.deepEqual(results.map(r => r.state), ['installing', 'installing']);
   assert.equal(runs, 1);
   await runtime.cancel();
-  assert.equal((await untilStopped(runtime)).state, 'failed');
+  // 用户取消不是安装失败：回到“未安装”，仍可直接重试安装。
+  assert.equal((await untilStopped(runtime)).state, 'missing');
   await runtime.start(before);
   assert.deepEqual(await untilStopped(runtime), { ...before, state: 'ready', source: 'managed' });
   assert.equal(await runtime.executable(), runtime.managed);

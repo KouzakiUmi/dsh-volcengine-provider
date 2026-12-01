@@ -212,6 +212,24 @@ test('resolveImageSources 用会话索引补全仅含 sha256 或短摘要的引�
 	assert.equal(short.attachmentId, id);
 });
 
+test('resolveImageSources 在 resolver 只补全引用时仍通过附件服务读取', async () => {
+	const id = 'sha256:' + 'a'.repeat(64);
+	const ref = { attachmentId: id, mediaType: 'image/png', bytes: PNG.byteLength, width: 2, height: 2 };
+	let readRef;
+	const [resolved] = await resolveImageSources([id], {
+		attachments: {
+			async readImage(value) {
+				readRef = value;
+				return { data: PNG, mediaType: 'image/png' };
+			}
+		},
+		resolveAttachment: async () => ({ ref })
+	});
+	assert.equal(readRef, ref, 'resolver 给出的 ref 必须交给 readImage');
+	assert.equal(resolved.attachmentId, id);
+	assert.match(resolved.url, /^data:image\/png;base64,/u);
+});
+
 test('resolveImageSources 的 session-latest 取会话最近图片，缺失时明确报错', async () => {
 	const id = 'sha256:' + 'b'.repeat(64);
 	const ref = { attachmentId: id, mediaType: 'image/png', bytes: PNG.byteLength, width: 2, height: 2 };

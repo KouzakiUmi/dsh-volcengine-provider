@@ -4,7 +4,20 @@ import { createArkAdapter, withRateBadges } from '../src/ark-adapter.mjs';
 
 const ROUTE = 'volcengine-agent-plan';
 const OTHER = 'volcengine-coding-plan';
-class LlmError extends Error { constructor(message, code) { super(message); this.code = code; } }
+class LlmError extends Error {
+  constructor(message, code, options) {
+    super(message);
+    this.name = 'LlmError';
+    this.code = code;
+    this.failure = Object.freeze({
+      message, code,
+      ...(options?.status === undefined ? {} : { status: options.status }),
+      ...(options?.providerRetryAfterMs === undefined ? {} : { providerRetryAfterMs: options.providerRetryAfterMs }),
+      ...(options?.requestId === undefined ? {} : { requestId: options.requestId }),
+      ...(options?.offloadImages === undefined ? {} : { offloadImages: options.offloadImages })
+    });
+  }
+}
 class LlmAdapter {}
 class InMemoryCredentialStore {}
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
@@ -324,6 +337,44 @@ test('SDK thrown and in-band errors redact the request key without retaining cau
   state.failureChunk = true;
   const chunks = await collect(adapter.stream(request()));
   assert.equal(chunks[0].reason.failure.message, 'rejected [REDACTED]');
+});
+
+test('Core image-offload failures keep their count through the transport wrapper', async () => {
+  const { create, state } = fixture();
+  state.throwError = new LlmError(
+    'pi-ai request images exceed the route image budget; 10 more oldest occurrence(s) must be offloaded. unit-test-key',
+    'IMAGE_OFFLOAD_REQUIRED',
+    { offloadImages: 10, status: 400, requestId: 'req-offload' }
+  );
+  await assert.rejects(collect(create().stream(request())), error => {
+    assert.equal(error.code, 'IMAGE_OFFLOAD_REQUIRED');
+    // 宿主 compaction-image-offload 只认 failure.offloadImages；缺失时它放弃恢复。
+    assert.equal(error.failure.offloadImages, 10);
+    assert.equal(error.failure.status, 400);
+    assert.equal(error.failure.requestId, 'req-offload');
+    assert.ok(!error.message.includes('unit-test-key'));
+    return true;
+  });
+});
+
+test('transport wrappers never copy invalid or unreadable failure payloads', async () => {
+  const invalid = fixture();
+  invalid.state.throwError = new LlmError('budget', 'IMAGE_OFFLOAD_REQUIRED', { offloadImages: -1 });
+  await assert.rejects(collect(invalid.create().stream(request())), error => {
+    assert.equal(error.code, 'IMAGE_OFFLOAD_REQUIRED');
+    assert.equal(error.failure.offloadImages, undefined);
+    return true;
+  });
+  const hostile = fixture();
+  const thrown = new Error('budget');
+  thrown.code = 'IMAGE_OFFLOAD_REQUIRED';
+  Object.defineProperty(thrown, 'failure', { get() { throw new Error('hostile accessor'); } });
+  hostile.state.throwError = thrown;
+  await assert.rejects(collect(hostile.create().stream(request())), error => {
+    assert.equal(error.code, 'IMAGE_OFFLOAD_REQUIRED');
+    assert.equal(error.failure.offloadImages, undefined);
+    return true;
+  });
 });
 
 test('prepared calls are single-use and cannot change exact model or provider', async () => {
