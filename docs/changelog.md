@@ -2,6 +2,11 @@
 
 [返回主页](../README.md)
 
+## [0.2.27] — 2026-12-02
+
+- ArkCli 发现不再跨出安装根向上搜索：npm 安装根下 manifest 缺失时，旧逻辑经 `createRequire` 的祖先 `node_modules` 搜索可能选中宿主其它位置的旧版副本（隔离复现命中遗留的 `1.0.65`）。现只按真实 npm 布局推导候选（wrapper 自带 binary、根内 nested、hoisted 直连），无可执行副本时明确报 `ARKCLI_MISSING`。
+- 回归：`node scripts/check.mjs`、构建、Node 507 项与 Python 10 项全部通过。
+
 ## [0.2.26] — 2026-12-01
 
 - 图片预算失败保留结构化字段：`IMAGE_OFFLOAD_REQUIRED` 经适配器重抛时保留 `offloadImages`、`status`、`providerRetryAfterMs` 与 `requestId`，宿主可继续自动卸载最旧图片并重试，429 的 `Retry-After` 与请求 ID 也不再丢失。

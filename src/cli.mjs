@@ -35,6 +35,14 @@ function packageBinaries(manifest, { name, filename }) {
   return [optional && join(dirname(optional), 'bin', filename), join(dirname(manifest), 'bin', filename)];
 }
 
+async function fileExists(path) {
+  try { return (await stat(path)).isFile(); }
+  catch (error) {
+    if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP'].includes(error.code)) return false;
+    throw error;
+  }
+}
+
 export async function locateCli(explicit, { managed, env = process.env, home = homedir(), loader = require } = {}) {
   if (explicit) {
     if (!isAbsolute(explicit) || /\.(cmd|bat)$/i.test(explicit) || !await executableFile(explicit)) {
@@ -61,8 +69,15 @@ export async function locateCli(explicit, { managed, env = process.env, home = h
         .map(prefix => windows ? join(prefix, 'node_modules') : join(prefix, 'lib', 'node_modules'))
     ]);
     for (const root of npmRoots) {
+      // Resolve only real npm layouts under this root. createRequire(manifest)
+      // would walk up to ancestor node_modules and could select an unrelated
+      // (possibly stale) ark-cli outside the installation we are inspecting.
       const manifest = join(root, ARKCLI_PACKAGE, 'package.json');
-      candidates.push(...packageBinaries(manifest, release), join(root, release.name, 'bin', release.filename));
+      if (await fileExists(manifest)) {
+        candidates.push(join(dirname(manifest), 'bin', release.filename));
+        candidates.push(join(dirname(manifest), 'node_modules', release.name, 'bin', release.filename));
+      }
+      candidates.push(join(root, release.name, 'bin', release.filename));
     }
   }
   candidates.push(...directories.map(dir => join(dir, command)), userBin && join(userBin, command));

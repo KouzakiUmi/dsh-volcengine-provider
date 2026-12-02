@@ -1,5 +1,13 @@
 # 验证记录
 
+## ArkCli 发现不越出安装根
+
+- 缺陷：`locateCli` 枚举 npm 安装根时用 `createRequire(manifest)` 解析平台子包；manifest 本身不存在时该调用仍沿祖先目录的 `node_modules` 上溯。本机隔离复现中，`PATH`、`npm_config_prefix` 与全空三种布局都被祖先 `/tmp/node_modules` 的遗留 `@volcengine/ark-cli*` 1.0.65 抢先命中，而本机受管副本是 1.0.70。
+- 修复：npm 安装根只在 manifest 真实存在时推导两种标准布局（wrapper 自带 binary、根内 nested），并始终保留 hoisted 直连候选；不再向上搜索。注入的 `loader` 仍优先于一切文件扫描，`arkCliPath` 显式配置无效时不回退。
+- 对照实验（node 24.22，真实注入 `loader` 拒绝所有包解析）：顶层 PATH bin、managed 副本、npm wrapper+nested、平台子包直连、受污染祖先、完全未安装六种布局，修复后在污染布局与未安装布局的返回从假阳性（祖先 1.0.65）变为正确结果；其余布局与本机真实 `locateCli` 行为逐项一致（有 managed 时均选 `1.0.70`，受管路径 `--version` 报 `1.0.70`）。
+- 交叉核验：`node scripts/check.mjs`、构建后 lib 产物重跑对照、Node 507 项、Python 10 项通过；`test/arkcli-install.test.mjs` 7 项由「受污染 1 fail」恢复全过。清理了 `package-lock.json`（0.2.21 时代残留，依赖已不存在）与两处 1.0.65 旧副本。
+- 未覆盖：未在运行中的宿主里重启插件并观察 ArkCli 发现路径。
+
 ## 额度、登录态与 CLI 失败路径加固
 
 - 手动「刷新额度」不再先删除旧快照：`force` 只绕过 TTL 与退避，采集失败由 `mergeQuotaSnapshot` 保留上次窗口并附 `refreshError`。隔离探针确认失败后仍返回 `state=ok`、原窗口与刷新原因；对应测试改为「force 额度刷新失败时保留上次成功窗口并标注刷新原因」。
