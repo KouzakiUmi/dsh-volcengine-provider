@@ -144,6 +144,38 @@
         "positioning": "极速响应的小参数款，适合简单编码任务、代码补全与高频调用。"
       },
       {
+        "id": "minimax-m4",
+        "name": "MiniMax M4",
+        "defaultReasoning": null,
+        "messagesThinkingMode": "enabled",
+        "canDisableThinking": false,
+        "capabilityStatus": "partial",
+        "capabilityNote": "容量与输入模态取所选账号 Agent Plan 清单注册值（2026-12-09）；官方 Plan 目录 0.8.5、Pi 文档与火山深度思考表尚未单列。思考按 MiniMax 官方目录：forced_on 常驻思考，low/medium/high/xhigh/max 五档，default_effort 为 default（继承服务端）；不提供关闭。thinking.type 沿用项目 enabled 约定，Ark 侧未单独核验。",
+        "contextWindow": 1048576,
+        "maxTokens": 262144,
+        "input": [
+          "text",
+          "image"
+        ],
+        "reasoningEfforts": {
+          "low": "low",
+          "medium": "medium",
+          "high": "high",
+          "xhigh": "xhigh",
+          "max": "max"
+        },
+        "compat": {
+          "forceAdaptiveThinking": true
+        },
+        "aliases": [
+          "minimax-m4-261201"
+        ],
+        "idPrefixes": [
+          "minimax-m4"
+        ],
+        "positioning": "MiniMax 2.74T 总参数原生多模态开源旗舰，1M 上下文，长程编码能力全面进阶。"
+      },
+      {
         "reasoningEfforts": {
           "low": "low",
           "high": "high",
@@ -396,34 +428,6 @@
         ],
         "positioning": "更快捷经济的 DeepSeek 通用款，适合常规推理与高频调用。",
         "maxReasoningTokenLength": 131072
-      },
-      {
-        "id": "kimi-k3",
-        "name": "Kimi K3",
-        "defaultReasoning": null,
-        "messagesThinkingMode": "enabled",
-        "canDisableThinking": false,
-        "capabilityStatus": "partial",
-        "capabilityNote": "三档与不可关闭已确认；套餐默认思考档位未单独声明。",
-        "contextWindow": 1048576,
-        "maxTokens": 131072,
-        "input": [
-          "text",
-          "image"
-        ],
-        "reasoningEfforts": {
-          "low": "low",
-          "high": "high",
-          "max": "max"
-        },
-        "aliases": [
-          "kimi-k3-260701"
-        ],
-        "compat": {
-          "forceAdaptiveThinking": true
-        },
-        "positioning": "月之暗面前代旗舰，1M 上下文与常驻思考，原生视觉；抵扣系数高，建议复杂任务使用。",
-        "maxTokensCeiling": 1048576
       },
       {
         "reasoningEfforts": false,
@@ -848,34 +852,6 @@
         "maxReasoningTokenLength": 131072
       },
       {
-        "id": "kimi-k3",
-        "name": "Kimi K3",
-        "defaultReasoning": null,
-        "messagesThinkingMode": "enabled",
-        "canDisableThinking": false,
-        "capabilityStatus": "partial",
-        "capabilityNote": "三档与不可关闭已确认；套餐默认思考档位未单独声明。",
-        "contextWindow": 1048576,
-        "maxTokens": 131072,
-        "input": [
-          "text",
-          "image"
-        ],
-        "reasoningEfforts": {
-          "low": "low",
-          "high": "high",
-          "max": "max"
-        },
-        "aliases": [
-          "kimi-k3-260701"
-        ],
-        "compat": {
-          "forceAdaptiveThinking": true
-        },
-        "positioning": "月之暗面前代旗舰，1M 上下文与常驻思考，原生视觉；抵扣系数高，建议复杂任务使用。",
-        "maxTokensCeiling": 1048576
-      },
-      {
         "reasoningEfforts": false,
         "compat": {
           "forceAdaptiveThinking": false
@@ -897,6 +873,37 @@
           "image"
         ],
         "positioning": "轻量编程专用款，256K/32K 容量，即将下线，适合存量任务过渡。"
+      }
+    ],
+    "prefixModels": [
+      {
+        "id": "minimax-m4",
+        "name": "MiniMax M4",
+        "defaultReasoning": null,
+        "messagesThinkingMode": "enabled",
+        "canDisableThinking": false,
+        "capabilityStatus": "partial",
+        "capabilityNote": "Coding Plan 尚未上架该模型（2026-12-09 真实清单）；参数按 Agent Plan 注册值与 MiniMax 官方目录预先固化，经声明前缀 minimax-m4- 匹配未来精确版本，上架后应以真实清单注册值复核。思考 forced_on 常驻，low/medium/high/xhigh/max 五档，默认继承服务端；不提供关闭。",
+        "contextWindow": 1048576,
+        "maxTokens": 262144,
+        "input": [
+          "text",
+          "image"
+        ],
+        "reasoningEfforts": {
+          "low": "low",
+          "medium": "medium",
+          "high": "high",
+          "xhigh": "xhigh",
+          "max": "max"
+        },
+        "compat": {
+          "forceAdaptiveThinking": true
+        },
+        "idPrefixes": [
+          "minimax-m4"
+        ],
+        "positioning": "MiniMax 2.74T 总参数原生多模态开源旗舰，1M 上下文，长程编码能力全面进阶。"
       }
     ]
   }

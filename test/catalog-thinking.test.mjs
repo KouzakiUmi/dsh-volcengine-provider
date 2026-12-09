@@ -4,7 +4,7 @@ import { snapshot, getModelRows, profilesFor, normalizeCatalog, usableModels, ef
 import { initialState, ROUTES } from '../src/state.mjs';
 import { captureModelDefaults, getModelDefaults } from '../src/model-defaults.mjs';
 
-const metadata = ['aliases', 'capabilityUnverified', 'defaultReasoning', 'messagesThinkingMode', 'canDisableThinking', 'capabilityStatus', 'capabilityNote'];
+const metadata = ['aliases', 'idPrefixes', 'capabilityUnverified', 'defaultReasoning', 'messagesThinkingMode', 'canDisableThinking', 'capabilityStatus', 'capabilityNote'];
 const expected = [
   ['ark-code-latest', false, null, 'server-default', null, 'dynamic'],
   ['doubao-seed-evolving', ['off','low','medium','high'], 'high', 'enabled', true, 'documented'],
@@ -19,7 +19,6 @@ const expected = [
   ['glm-5.3', ['low','high','max'], null, 'enabled', false, 'partial'],
   ['deepseek-v4-pro', ['off','low','high','max'], 'high', 'enabled', true, 'documented'],
   ['deepseek-v4-flash', ['off','low','high','max'], 'high', 'enabled', true, 'documented'],
-  ['kimi-k3', ['low','high','max'], null, 'enabled', false, 'partial'],
   ['kimi-k2.7-code', false, null, 'server-default', null, 'partial']
 ];
 
@@ -123,6 +122,46 @@ test('GLM 5.4 keeps its derived three-level map on both plans', () => {
     assert.equal(row.effective.forceAdaptiveThinking, true, plan);
     assert.equal(getModelDefaults(captureModelDefaults(state), ROUTES[plan], 'glm-5-4-261123').reasoningEffort, undefined, plan);
   }
+});
+
+test('MiniMax M4 keeps vendor-declared five levels without an off entry on agent-plan', () => {
+  const state = initialState();
+  const row = getModelRows(state, 'default', 'agent-plan').find(item => item.id === 'minimax-m4');
+  assert.ok(row);
+  // MiniMax 官方目录 effort_options：low/medium/high/xhigh/max；forced_on 不提供关闭。
+  assert.deepEqual(Object.keys(row.defaults.reasoningEfforts), ['low', 'medium', 'high', 'xhigh', 'max']);
+  assert.equal(Object.hasOwn(row.defaults.reasoningEfforts, 'off'), false);
+  // default_effort=default 表示继承服务端，不自造默认档位。
+  assert.equal(row.defaults.defaultReasoning, null);
+  assert.equal(row.effective.defaultReasoning, null);
+  assert.equal(row.messagesThinkingMode, 'enabled');
+  assert.equal(row.canDisableThinking, false);
+  assert.equal(row.capabilityStatus, 'partial');
+  assert.match(row.capabilityNote, /forced_on/);
+  assert.equal(row.effective.forceAdaptiveThinking, true);
+  assert.equal(getModelDefaults(captureModelDefaults(state), ROUTES['agent-plan'], 'minimax-m4').reasoningEffort, undefined);
+  // 常驻思考：已保存的关闭选项不生效，原设置保留并提示。
+  const key = 'default:agent-plan';
+  state.modelSettings[key] = {'minimax-m4': {reasoningEfforts: {off: null, low: 'low'}, defaultReasoning: 'off'}};
+  const saved = getModelRows(state, 'default', 'agent-plan').find(item => item.id === 'minimax-m4');
+  assert.deepEqual(saved.effective.reasoningEfforts, {low: 'low'});
+  assert.match(saved.settingsWarning, /常驻思考/);
+});
+
+test('coding-plan prefix fallback carries the same M4 thinking contract for future versions', () => {
+  const state = initialState();
+  state.catalogs['default:coding-plan'] = normalizeCatalog('coding-plan', {plan: 'coding-plan', models: [
+    {model_id: 'minimax-m4-261215', output_name: 'minimax-m4-261215'}
+  ]});
+  const row = getModelRows(state, 'default', 'coding-plan').find(item => item.id === 'minimax-m4-261215');
+  assert.ok(row);
+  assert.deepEqual(Object.keys(row.defaults.reasoningEfforts), ['low', 'medium', 'high', 'xhigh', 'max']);
+  assert.equal(row.defaults.defaultReasoning, null);
+  assert.equal(row.messagesThinkingMode, 'enabled');
+  assert.equal(row.canDisableThinking, false);
+  assert.equal(row.capabilityStatus, 'partial');
+  const core = profilesFor(state)[ROUTES['coding-plan']].models.find(model => model.id === 'minimax-m4-261215');
+  for (const field of metadata) assert.equal(Object.hasOwn(core, field), false, field);
 });
 
 test('legacy off overrides remain saved but cannot disable a documented always-thinking model', () => {

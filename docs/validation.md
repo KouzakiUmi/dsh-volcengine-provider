@@ -1,5 +1,15 @@
 # 验证记录
 
+## MiniMax M4 上架与模型表刷新（2026-12-09）
+
+- 真实账号清单（ArkCli 1.0.70，插件隔离身份，2026-12-09）：`agent-plan`（tier medium）返回 `minimax-m4`，上游 `model_id` `minimax-m4-261201`，`context_window` 1048576、`max_input_tokens` 262144、`max_completion_tokens` 262144、`input_modalities` text/image、`output_modalities` text、`enabled_thinking: true`；`coding-plan`（tier pro）未返回该模型。两套餐清单均已不含 `kimi-k3`，快照与倍率表按当前清单移除；`kimi-k2.7-code` 仍在清单，保留。`max_input_tokens` 当前快照无承载字段，仅在此留档。
+- MiniMax 官方目录（`agent.minimax.cn/mavis/api/v1/models?region=cn&buildEnv=prod`，匿名只读，2026-12-09）：`MiniMax-M4` `thinking_config.mode=forced_on`、`effort_options` low/medium/high/xhigh/max/default、`default_effort=default`、`modalities.input` text/image/video；mcode 准入档位 400000/128000（另有 1M 上下文档位）是托管渠道限制，不替代 Plan 注册整数。Unified 路由插件（dsh-unified-router）的 MiniMax Code 目录模块使用同一接口，可交叉核对。
+- 官方 Plan 目录 `dsh-volcengine-plugin@0.8.5` 的 plan-models.json SHA-256 与 0.8.4 相同（`9d921b7a989af72c49ee69ad61d9ab4fc1863af6fc7c4f1c6c6b04968716a9ad`），仍只有 `minimax-m3`，未收录 M4；Agent Plan Pi 与火山深度思考表也未单列 M4。M4 属「新上架未入官方目录」情形，容量取真实清单注册整数。
+- 倍率与折扣（[AFP 抵扣规则](https://ark.volcengine.com/region:cn-beijing/docs/agent-plan-personal-afp-credits-billing-rules)与[限时折扣活动页](https://ark.volcengine.com/region:cn-beijing/docs/agent-plan-personal-model-discount)，2026-12-09）：`minimax-m4` 常规 2、限时 1.6（2026-12-08 00:00:00 → 2026-12-21 23:59:59，8 折）；`glm-5.4` 3.6 延期至 2027-01-31；`deepseek-v4.1-flash` 2026-11-25 起升级为 0.75，活动至 2027-01-31（页面另列长期 1.25，快照单窗口无法表达两段，窗口结束后展示常规 2.5 直到下次刷新）；`deepseek-v4.1-flash-economy` 1 与 `kimi-k2.8-preview` 4.8 标为「长期」，`endsAt` 记 null；`kimi-k3.1-pro` 3.5 延期至 2027-01-31。
+- Coding Plan M4 前缀兜底：`prefixModels` 声明 `minimax-m4` 前缀，只匹配前缀本身或 `minimax-m4-` 开头的名字；`minimax-m40`、`minimax-m4.1` 等相邻名字仍走保守回退。兜底表不进本地回退清单，上架后应以真实清单注册值复核。
+- 回归：`node scripts/check.mjs`、构建、Node 512 项、Python 10 项全部通过。
+- 未覆盖：未对 M4 发起真实推理调用；Ark 侧 `thinking.type`/effort 逐值行为未单独核验；Coding Plan 上架后的真实后缀与注册值待复核。
+
 ## ArkCli 发现不越出安装根
 
 - 缺陷：`locateCli` 枚举 npm 安装根时用 `createRequire(manifest)` 解析平台子包；manifest 本身不存在时该调用仍沿祖先目录的 `node_modules` 上溯。本机隔离复现中，`PATH`、`npm_config_prefix` 与全空三种布局都被祖先 `/tmp/node_modules` 的遗留 `@volcengine/ark-cli*` 1.0.65 抢先命中，而本机受管副本是 1.0.70。

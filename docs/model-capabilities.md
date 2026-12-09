@@ -1,6 +1,6 @@
 # 固化模型参数与来源
 
-核验日期：2026-11-03（2026-10-27 首次核验，2026-10-28 按官方原文复核模态边界与来源冲突，本次按官方 Pi 接入与套餐概览当前版本刷新参数量，并以真实账号探针核对控制台路由的可用请求 ID）。此表是插件采用的配置快照，不是推理边界实测。模型清单仍从所选账号的 ArkCli Plan 查询；上下文、输出和当前传输可表达的输入模态从本文件列明的一手资料固化，不在拉取清单时逐模型查询详情。
+核验日期：2026-12-09（2026-10-27 首次核验，2026-10-28 复核模态边界与来源冲突，2026-11-03 按官方 Pi 接入与套餐概览刷新参数量并探针核对控制台路由；本次按真实 Plan 清单新增 MiniMax M4、移除已退役的 Kimi K3，并为 Coding Plan 增加声明式前缀兜底）。此表是插件采用的配置快照，不是推理边界实测。模型清单仍从所选账号的 ArkCli Plan 查询；上下文、输出和当前传输可表达的输入模态从本文件列明的一手资料固化，不在拉取清单时逐模型查询详情。
 
 ## 来源优先级
 
@@ -19,6 +19,7 @@
 | Doubao Seed 2.1 Pro | 1048576 | 262144 | text、image | 官方 Plan 目录注册值 |
 | Doubao Seed 2.1 Lite | 1048576 | 262144 | text、image | 官方 Plan 目录注册值 |
 | Doubao Seed 2.0 Mini | 262144 | 131072 | text、image | 官方 Plan 目录注册值（Pi 的 128000 为文案取整） |
+| MiniMax M4 | 1048576 | 262144 | text、image | 真实 Agent Plan 清单注册值（2026-12-09，上游 `minimax-m4-261201`）；官方 Plan 目录 0.8.5 尚未收录。思考按 MiniMax 官方目录 forced_on 五档；清单另有 `max_input_tokens` 262144，当前快照无承载字段，落差见[验证记录](validation.md) |
 | Kimi K3.1 Pro | 1048576 | 131072（上限 1048576） | text、image | 厂商默认输出 131072，`max_completion_tokens` 上限 1M 可显式设置；阿里云注册 1048576/1048576 |
 | DeepSeek V4.1 Flash | 1048576 | 393216（思考时 131072） | text、image | 两套 Plan Pi 与原厂注册一致；思考模式输出上限 128K |
 | DeepSeek V4.1 Flash Economy | 1048576 | 393216（思考时 131072） | text、image | 官方 Plan 目录 `1048576`（Pi 的 1024000 为文案值）；思考模式输出上限 128K |
@@ -28,7 +29,6 @@
 | GLM 5.4 | 1048576 | 131072 | text、image | 真实 Plan 清单注册值 `context_window`/`max_completion_tokens`（2026-11-24）；官方 Plan 目录 0.8.5 尚未收录，Pi 文案值为 1024000/128000。清单另有 `max_input_tokens` 131072，当前快照无承载字段，落差见[验证记录](validation.md) |
 | DeepSeek V4 Pro GA | 1048576 | 393216（思考时 131072） | text | 两套 Plan Pi，不从 V4.1 推导视觉能力；思考模式输出上限 128K |
 | DeepSeek V4 Flash GA | 1048576 | 393216（思考时 131072） | text | 两套 Plan Pi；思考模式输出上限 128K |
-| Kimi K3 | 1048576 | 131072（上限 1048576） | text、image | 厂商默认输出 131072，`max_completion_tokens` 上限 1M；Coding Pi 的 65536 为保守示例 |
 | Kimi K2.7 Code | 262144 | 32768 | text、image | 官方 Plan 插件精确整数，两套套餐概览均记 256k/32k |
 | ark-code-latest（Auto） | 256000 | 32000 | text | 官方插件的控制台路由配置，不代表固定模型的真实边界 |
 
@@ -42,7 +42,14 @@
 - 目录同时返回 `auto` 与 `ark-code-latest` 时按首次出现合并为一条；同一个原始名字重复出现仍判为坏目录。
 - 真正未知的未来版本仍走 32K/8K 保守回退，不按日期或名称猜测版本。
 
-官方概览把 `kimi-k2.7-code` 标注为"即将下线"、`minimax-m3` 已下线（上游清单不再返回）；快照按当前实际拉取清单保留 `kimi-k2.7-code` 并说明，移除 `minimax-m3`，旧缓存中的对应行按首次拉取时的固化值继续展示直到下次拉取。
+模型退役以真实拉取清单为准：`minimax-m3` 与 `kimi-k3` 均已不在 2026-12-09 的两套餐清单中，快照与倍率表相应移除（官方概览仍把 `kimi-k3` 标为"即将下线"，清单已先行剔除）；`kimi-k2.7-code` 仍在清单中，继续保留。旧缓存中的退役行按首次拉取时的固化值继续展示直到下次拉取，但不再挂倍率徽标。
+
+### 声明式前缀兜底（Coding Plan 的 MiniMax M4）
+
+Coding Plan 未来会上架 M4，但精确版本后缀未定。快照允许条目显式声明 `idPrefixes`：只匹配「前缀本身」或「前缀-」开头的名字（如 `minimax-m4-261215`），相邻名字（`minimax-m40`、`minimax-m4.1`）不继承能力，仍走 32K/8K 保守回退。这不是按日期猜版本的通用规则：未声明前缀的未知型号一律保守处理。
+
+- Agent Plan 的 M4 条目在 `models` 中（上游已返回），同时声明别名 `minimax-m4-261201` 与前缀 `minimax-m4`。
+- Coding Plan 的 M4 条目放在独立的 `prefixModels` 兜底表：参数按 Agent Plan 注册值与 MiniMax 官方目录预先固化，**不进入本地回退清单**，只在上游真实返回匹配名字时命中；上架后应以真实清单注册值复核。`prefixModels` 与 `idPrefixes` 都是本地匹配元数据，进入 Core 前剥离。
 
 ### 模型层模态与当前传输边界
 
@@ -57,6 +64,7 @@
 | Kimi K3.1 Pro | video | 方舟模型页写“支持文本、图片和视频输入”；该模型不在 0.8.4 版官方 Plan 目录中 |
 | GLM 5.3 Flash | video | 官方 Plan 目录 `input` |
 | GLM 5.4 | video | 真实 Plan 清单 `input_modalities`（`text`/`image`/`video`）；Agent Plan Pi 只写 `text`/`image` |
+| MiniMax M4 | video | MiniMax 官方目录 `modalities.input`（`text`/`image`/`video`）；真实 Plan 清单只返回 `text`/`image` |
 | GLM 5.3、DeepSeek V4 Pro GA、DeepSeek V4 Flash GA | 无额外声明，目录 `input` 仅 text | 官方 Plan 目录 |
 
 当前传输无法表达这些模态：`@earendil-works/pi-ai@1.1.0`（并在本机 `1.5.0` 上以真实 Core/SDK 复核）的 `Model.input` 只允许 `text` 与 `image`，[Messages 接口](https://ark.volcengine.com/region:cn-beijing/docs/messages-api.md)没有音频、视频内容块，[DSH 接入文档](https://ark.volcengine.com/region:cn-beijing/docs/agent-plan-personal-deepseek-harness.md#configure-manually)也只让在模型上写 `input: [text, image]`。因此快照只声明 text/image 是传输边界下的子集，不代表模型不支持音频或视频；官方目录与模型页的 audio/video 声明单独记录，不据此改动快照声明。
@@ -71,31 +79,33 @@ Pi 接入示例是面向配置文件的"文案值"，与模型注册的真实整
 - V4.1 Flash Economy 上下文：`1024000`（Pi）→ `1048576`（官方 Plan 目录）。
 - GLM 5.3/5.3 Flash 输出：`128000`（Pi）→ `131072`（官方 Plan 目录，智谱"128K"）。
 - Kimi K3 输出：Agent `128000`/Coding `65536`（保守示例）→ 统一 `131072`（厂商默认，上限 1M）。
+- MiniMax M4：MiniMax 官方 mcode 目录的准入档位为 400000/128000（另有 1M 上下文档位），是托管渠道的准入限制，不是方舟 Plan 注册值；容量一律取真实 Plan 清单的 1048576/262144，厂商目录只用于思考档位与模态交叉核对。
 - MiniMax M3：已下线，上游清单不再返回，从快照移除；官方概览的"即将下线"标注对应本次实际状态。
 
 ## 消耗倍率
 
-核验日期：2026-10-30（GLM 5.4 于 2026-11-24 按同一两份官方页面补录）。设置页的倍率来自[套餐内 AFP 抵扣规则](https://ark.volcengine.com/region:cn-beijing/docs/agent-plan-personal-afp-credits-billing-rules)与[Agent/Coding Plan 指定模型抵扣系数限时折扣活动](https://ark.volcengine.com/region:cn-beijing/docs/coding-plan-personal-model-discount)。文本模型的输入与输出系数相同；AFP 公式为 `(输入 token × 输入系数 + 输出 token × 输出系数) / 10000`。本地快照只保存常规值和带起止时间的折扣，读取设置页时判断活动是否有效，不把限时值永久固化为常规值。
+核验日期：2026-12-09（2026-10-30 首次核验，GLM 5.4 于 2026-11-24 补录；本次按同一两份官方页面刷新 M4 上线折扣与延期/长期活动）。设置页的倍率来自[套餐内 AFP 抵扣规则](https://ark.volcengine.com/region:cn-beijing/docs/agent-plan-personal-afp-credits-billing-rules)与[Agent/Coding Plan 指定模型抵扣系数限时折扣活动](https://ark.volcengine.com/region:cn-beijing/docs/agent-plan-personal-model-discount)。文本模型的输入与输出系数相同；AFP 公式为 `(输入 token × 输入系数 + 输出 token × 输出系数) / 10000`。本地快照只保存常规值和折扣窗口，读取设置页时判断活动是否有效，不把限时值永久固化为常规值；官方标注「长期」的活动没有公布截止时间，`endsAt` 记为 `null`，只校验开始时间，徽标显示「活动」而不编造剩余天数。
 
 | 模型 | 常规倍率 | 限时倍率与结束时间（UTC+8） |
 |---|---:|---|
 | Doubao Seed 2.0 Mini | 0.25 | — |
 | DeepSeek V4 Flash、Doubao Seed 2.1 Lite、GLM 5.3 Flash | 0.5 | — |
-| DeepSeek V4.1 Flash Economy | 2 | 1，至 2026-12-30 23:59:59 |
-| DeepSeek V4.1 Flash | 2.5 | 1.25，至 2026-12-30 23:59:59 |
+| DeepSeek V4.1 Flash Economy | 2 | 1，长期（官方未公布截止时间） |
+| DeepSeek V4.1 Flash | 2.5 | 0.75，2026-11-25 起至 2027-01-31 23:59:59（11-25 前为 0.875；活动页另列长期 1.25，见下方说明） |
 | Doubao Seed Evolving、2.1 Pro | 2.5 | — |
-| Kimi K3.1 Pro | 7 | 3.5，至 2026-11-09 23:59:59 |
+| MiniMax M4 | 2 | 1.6，至 2026-12-21 23:59:59（新模型上线 8 折，2026-12-08 起） |
+| Kimi K3.1 Pro | 7 | 3.5，延期至 2027-01-31 23:59:59 |
 | Kimi K2.7 Code、GLM 5.3 | 4.5 | — |
-| GLM 5.4 | 4.5 | 3.6，至 2026-12-07 23:59:59（新模型上线 8 折，2026-11-23 起） |
-| Kimi K2.8 Preview | 8 | 4.8，至 2026-12-14 23:59:59 |
-| Kimi K3 | 10 | 5 折活动已于 2026-10-25 结束，当前展示常规值 |
+| GLM 5.4 | 4.5 | 3.6，延期至 2027-01-31 23:59:59（新模型上线 8 折，2026-11-23 起） |
+| Kimi K2.8 Preview | 8 | 4.8，长期（官方未公布截止时间） |
 | DeepSeek V4 Pro | 5.5 | — |
 
 - Agent Plan 的标识直接表示上述 AFP 抵扣系数。Coding Plan 界面沿用上述模型系数作相对消耗参考，但额度接口只给百分比，不能用该标识推算固定调用次数或 AFP 绝对量。
+- DeepSeek V4.1 Flash 在活动页有两段：带窗口的 0.75（至 2027-01-31）与其后的长期 1.25。快照只有一个折扣窗口，当前固化 0.75；窗口结束后读取会回到常规 2.5，直到下次按官方页面刷新，这是已知的表达限制，不代表官方恢复原价。
 - 展示位置有两处、共用一个 [徽标契约](../src/rate-badge.mjs)：**会话模型选择器**（Core `LlmModelInfo.badge`，由适配器 `withRateBadges` 在 `listModels` 外面补）与**设置页模型卡片**。规则：两位小数 `x3.60`；活动期 tone `info` 并附剩余天数；未知倍率不挂徽标（不谎报免费）；点倍率 0 显示“免费”。徽标只进目录发现，不进入请求载荷、路由配置或用户覆盖，`resolveModel` 按 Core 契约不带 badge。
 - AFP 规则页与活动页的展示更新时间可能不同；Kimi K3 在活动页列明的 5 折窗口已经结束，本地快照不记录任何折扣起止时间，直接展示常规值 10，不继续沿用规则页残留的“限时 5”文案。
-- `auto`、`ark-code-latest` 和未知版本不显示固定倍率。现行 Agent Plan 个人版抵扣表不再列出 MiniMax M3，旧目录里的该模型也不再显示倍率。精确 ID 与别名映射见[倍率快照](../src/consumption-rates.json)；倍率用于模型目录和设置页，不进入推理请求。
-- 官方概览另写 Auto 模式在活动期内的抵扣系数（Agent 0.5、Coding 1，至 2026-11-08 23:59:59）。该值按套餐不同、且目标模型由控制台切换，单一倍率字段无法如实表达，因此控制台路由仍不显示倍率，也不据活动值推算调用次数。
+- `auto`、`ark-code-latest` 和未知版本不显示固定倍率。现行抵扣表不再列出 MiniMax M3 与 Kimi K3，两者已从倍率表移除，旧缓存里的对应行不再挂徽标。经前缀兜底命中的未来版本按固化 ID 解析到同一条倍率。精确 ID 与别名映射见[倍率快照](../src/consumption-rates.json)；倍率用于模型目录和设置页，不进入推理请求。
+- 官方活动页另写 Auto 模式在活动期内的抵扣系数（Agent 0.5，至 2027-03-31 23:59:59）。该值按套餐不同、且目标模型由控制台切换，单一倍率字段无法如实表达，因此控制台路由仍不显示倍率，也不据活动值推算调用次数。
 
 ## 显示名称
 
@@ -120,7 +130,7 @@ Plan 使用 `anthropic-messages`，原生档位字段为 `output_config.effort`�
 | GLM 5.3 | low/high/max；常驻思考 | 服务端默认；原厂为 max，火山未单列 | 不提供 | enabled + effort |
 | GLM 5.3 Flash | low/high/max；常驻思考 | max，依据 Platform 260828；Plan backend260901 未另列 | 不提供 | enabled + effort |
 | GLM 5.4 | low/high/max（按 GLM-5.2 及以上 reasoning_effort 声明与 5.3 系列档位推导；5.4 专页与火山深度表未单列） | 服务端默认 | 不提供；关闭入口未获声明 | enabled + effort |
-| MiniMax M3 | low/medium/high（官方目录 off→minimal；本地不开放 off） | medium，官方 Plan 目录 | 不提供；官方 off→minimal 不单独证明完全关闭 | enabled + effort |
+| MiniMax M4 | low/medium/high/xhigh/max（MiniMax 官方目录 effort_options；forced_on 常驻思考） | 服务端默认（厂商 default_effort=default，火山未单列） | 不提供；forced_on 常驻思考 | enabled + effort |
 | Auto / ark-code-latest | 动态目标，无固定统一档位 | 服务端默认 | 不提供统一保证 | server-default |
 
 该列前半为项目实际开放的思考强度，括号内为官方折叠规则。官方折叠描述服务端如何处理收到的值，不增加本地开放的档位；逐档位的 wire 取值见[本地实际开放档位](<model-thinking-audit.md#本地实际开放档位与-wire-取值>)。

@@ -17,7 +17,6 @@ const current = [
   ['glm-5-3-260801','glm-5.3','glm-5.3'],
   ['deepseek-v4-pro-ga-260801','deepseek-v4-pro-ga-260813','deepseek-v4-pro'],
   ['deepseek-v4-flash-260801','deepseek-v4-flash-ga-260731','deepseek-v4-flash'],
-  ['kimi-k3-260701','kimi-k3','kimi-k3'],
   ['kimi-k2-7-code-260601','kimi-k2.7-code','kimi-k2.7-code']
 ];
 function catalog(plan) {
@@ -27,7 +26,7 @@ function catalog(plan) {
 test('all current fixed models use pinned parameters rather than the 32K/8K unknown fallback', () => {
   for (const plan of ['agent-plan','coding-plan']) {
     const value = catalog(plan);
-    assert.equal(value.models.length,15);
+    assert.equal(value.models.length,14);
     for (const model of value.models) {
       if (model.id === 'ark-code-latest') {
         // 控制台路由保留保守容量，但仍必须走固化的动态路由条目。
@@ -138,7 +137,6 @@ test('vendor-registered exact integers are preserved, including mixed units', ()
     assert.equal(k31.maxTokens,131072);
     assert.equal(k31.maxTokensCeiling,1048576);
     assert.equal(find('glm-5.3').maxTokens,131072);
-    assert.equal(rows.find(model=>model.id==='kimi-k3').maxTokens,131072);
     assert.equal(find('kimi-k2.7-code').contextWindow,262144);
     assert.equal(find('kimi-k2.7-code').maxTokens,32768);
   }
@@ -227,9 +225,10 @@ test('GLM 5.4 is pinned on both plans from their own live listings', () => {
 test('GLM 5.4 launch discount resolves inside its documented window only', () => {
   const inside = Date.parse('2026-11-24T12:00:00+08:00');
   const before = Date.parse('2026-11-22T23:59:59+08:00');
-  const after = Date.parse('2026-12-08T00:00:00+08:00');
+  // 官方活动页已把 8 折活动延期至 2027-01-31（2026-12-09 核验）。
+  const after = Date.parse('2027-02-01T00:00:00+08:00');
   assert.deepEqual(resolveConsumption('agent-plan', 'glm-5-4-261123', inside), {
-    plan: 'agent-plan', multiplier: 3.6, regularMultiplier: 4.5, discounted: true, discountEndsAt: '2026-12-07T23:59:59+08:00'
+    plan: 'agent-plan', multiplier: 3.6, regularMultiplier: 4.5, discounted: true, discountEndsAt: '2027-01-31T23:59:59+08:00'
   });
   for (const at of [before, after]) {
     assert.equal(resolveConsumption('agent-plan', 'glm-5-4-261123', at).multiplier, 4.5);
@@ -240,11 +239,11 @@ test('GLM 5.4 launch discount resolves inside its documented window only', () =>
 });
 
 test('consumption badges resolve aliases and active discounts without entering Core configuration', () => {
-  const now = Date.parse('2026-10-30T12:00:00+08:00');
+  const now = Date.parse('2026-12-09T12:00:00+08:00');
   for (const plan of ['agent-plan', 'coding-plan']) {
     const id = plan === 'agent-plan' ? 'deepseek-v4-1-flash-261017' : 'deepseek-v4-1-flash';
     assert.deepEqual(resolveConsumption(plan, id, now), {
-      plan, multiplier: 1.25, regularMultiplier: 2.5, discounted: true, discountEndsAt: '2026-12-30T23:59:59+08:00'
+      plan, multiplier: 0.75, regularMultiplier: 2.5, discounted: true, discountEndsAt: '2027-01-31T23:59:59+08:00'
     });
     const state = initialState();
     const row = getModelRows(state, 'default', plan).find(model => model.id === id);
@@ -262,11 +261,100 @@ test('consumption badges resolve aliases and active discounts without entering C
 
 test('consumption discounts apply only inside their explicit time windows', () => {
   const id = 'deepseek-v4-1-flash-261017';
-  assert.equal(resolveConsumption('agent-plan', id, Date.parse('2026-09-14T23:59:59+08:00')).multiplier, 2.5);
-  assert.equal(resolveConsumption('agent-plan', id, Date.parse('2026-12-30T23:59:59+08:00')).multiplier, 1.25);
-  const expired = resolveConsumption('agent-plan', id, Date.parse('2026-12-31T00:00:00+08:00'));
+  // 2026-11-25 起优惠升级为 0.75，活动至 2027-01-31（官方活动页 2026-12-09 核验）。
+  assert.equal(resolveConsumption('agent-plan', id, Date.parse('2026-11-24T23:59:59+08:00')).multiplier, 2.5);
+  assert.equal(resolveConsumption('agent-plan', id, Date.parse('2026-12-09T12:00:00+08:00')).multiplier, 0.75);
+  const expired = resolveConsumption('agent-plan', id, Date.parse('2027-02-01T00:00:00+08:00'));
   assert.equal(expired.multiplier, 2.5);
   assert.equal(expired.discounted, false);
   assert.equal(expired.discountEndsAt, undefined);
-  assert.equal(resolveConsumption('agent-plan', 'kimi-k3', Date.parse('2026-10-30T12:00:00+08:00')).multiplier, 10);
+  // kimi-k3 已按 2026-12-09 真实清单从快照与倍率表移除；旧缓存名字不再挂徽标。
+  assert.equal(resolveConsumption('agent-plan', 'kimi-k3', Date.parse('2026-12-09T12:00:00+08:00')), null);
+});
+
+test('MiniMax M4 is pinned on agent-plan from the live listing with vendor thinking levels', () => {
+  // 真实 ArkCli 清单（2026-12-09）：output_name minimax-m4，model_id minimax-m4-261201，
+  // 注册 1048576/262144，text+image；思考按 MiniMax 官方目录 forced_on 五档。
+  const entry = snapshot['agent-plan'].models.find(model => model.id === 'minimax-m4');
+  assert.ok(entry);
+  assert.equal(entry.name, 'MiniMax M4');
+  assert.equal(entry.contextWindow, 1048576);
+  assert.equal(entry.maxTokens, 262144);
+  assert.deepEqual(entry.input, ['text', 'image']);
+  assert.deepEqual(entry.reasoningEfforts, {low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max'});
+  assert.equal(entry.canDisableThinking, false);
+  assert.equal(entry.defaultReasoning, null);
+  assert.equal(entry.capabilityStatus, 'partial');
+  assert.ok(entry.aliases.includes('minimax-m4-261201'));
+  const refreshed = normalizeCatalog('agent-plan', {plan: 'agent-plan', models: [
+    {model_id: 'minimax-m4-261201', output_name: 'minimax-m4', model_name: 'minimax-m4'}
+  ]});
+  assert.equal(refreshed.models[0].id, 'minimax-m4');
+  assert.equal(refreshed.models[0].name, 'MiniMax M4');
+  assert.equal(refreshed.models[0].contextWindow, 1048576);
+  assert.equal(refreshed.models[0].maxTokens, 262144);
+  // 上游 model_id 直接作 output_name 时经声明别名命中同一条配置。
+  const byAlias = normalizeCatalog('agent-plan', {plan: 'agent-plan', models: [
+    {model_id: 'minimax-m4-261201', output_name: 'minimax-m4-261201'}
+  ]});
+  assert.equal(byAlias.models[0].maxTokens, 262144);
+  // 未来精确版本经声明前缀兜底，而不是落到 32K/8K。
+  const future = normalizeCatalog('agent-plan', {plan: 'agent-plan', models: [
+    {model_id: 'minimax-m4-270101', output_name: 'minimax-m4-270101'}
+  ]});
+  assert.equal(future.models[0].contextWindow, 1048576);
+  assert.equal(future.models[0].capabilityStatus, 'partial');
+  const now = Date.parse('2026-12-09T12:00:00+08:00');
+  assert.deepEqual(resolveConsumption('agent-plan', 'minimax-m4', now), {
+    plan: 'agent-plan', multiplier: 1.6, regularMultiplier: 2, discounted: true, discountEndsAt: '2026-12-21T23:59:59+08:00'
+  });
+  assert.equal(resolveConsumption('agent-plan', 'minimax-m4', Date.parse('2026-12-22T00:00:00+08:00')).multiplier, 2);
+  assert.equal(resolveConsumption('agent-plan', 'minimax-m4', Date.parse('2026-12-07T23:59:59+08:00')).multiplier, 2);
+});
+
+test('coding-plan prefix fallback pins future MiniMax M4 versions without listing them early', () => {
+  // Coding Plan 尚未上架 M4（2026-12-09 真实清单）；兜底表不进本地回退清单。
+  assert.equal(snapshot['coding-plan'].models.some(model => model.id === 'minimax-m4'), false);
+  const state = initialState();
+  const rows = getModelRows(state, 'default', 'coding-plan');
+  assert.equal(rows.some(row => row.id === 'minimax-m4'), false);
+  assert.ok(snapshot['coding-plan'].prefixModels.some(model => model.id === 'minimax-m4'));
+  // 未来后缀未定的精确版本经声明前缀命中固化参数。
+  for (const id of ['minimax-m4', 'minimax-m4-261215', 'minimax-m4-270101']) {
+    const refreshed = normalizeCatalog('coding-plan', {plan: 'coding-plan', models: [{model_id: id, output_name: id}]});
+    assert.equal(refreshed.models[0].contextWindow, 1048576, id);
+    assert.equal(refreshed.models[0].maxTokens, 262144, id);
+    assert.deepEqual(refreshed.models[0].input, ['text', 'image'], id);
+    assert.equal(refreshed.models[0].name, 'MiniMax M4', id);
+    assert.equal(refreshed.models[0].capabilityStatus, 'partial', id);
+    assert.match(refreshed.models[0].capabilityNote, /尚未上架/, id);
+  }
+  // 前缀只匹配「前缀本身」或「前缀-」开头；相邻名字不得继承能力。
+  for (const id of ['minimax-m40', 'minimax-m4x', 'minimax-m4.1']) {
+    const refreshed = normalizeCatalog('coding-plan', {plan: 'coding-plan', models: [{model_id: id, output_name: id}]});
+    assert.equal(refreshed.models[0].contextWindow, 32768, id);
+    assert.equal(refreshed.models[0].capabilityUnverified, true, id);
+  }
+  // 兜底命中的模型同样解析倍率（经固化 ID 候选），且 idPrefixes 不进入 Core。
+  const cached = {models: [{id: 'minimax-m4-261215', name: 'minimax-m4-261215', contextWindow: 32768, maxTokens: 8192}]};
+  const withCache = initialState();
+  withCache.catalogs['default:coding-plan'] = cached;
+  const row = getModelRows(withCache, 'default', 'coding-plan').find(model => model.id === 'minimax-m4-261215');
+  assert.equal(row.defaults.contextWindow, 1048576);
+  assert.equal(row.consumption.regularMultiplier, 2);
+  const core = profilesFor(withCache)[ROUTES['coding-plan']].models.find(model => model.id === 'minimax-m4-261215');
+  assert.equal(core.contextWindow, 1048576);
+  assert.equal(Object.hasOwn(core, 'idPrefixes'), false);
+  assert.equal(Object.hasOwn(profilesFor(withCache)[ROUTES['coding-plan']], 'prefixModels'), false);
+});
+
+test('open-ended official discounts stay active without inventing an end date', () => {
+  // 官方活动页把 economy 1 与 k2.8 4.8 标为「长期」：endsAt null 只校验开始时间。
+  const now = Date.parse('2026-12-09T12:00:00+08:00');
+  const economy = resolveConsumption('agent-plan', 'deepseek-v4-1-flash-economy', now);
+  assert.deepEqual(economy, {plan: 'agent-plan', multiplier: 1, regularMultiplier: 2, discounted: true});
+  const far = Date.parse('2027-06-01T00:00:00+08:00');
+  assert.equal(resolveConsumption('agent-plan', 'deepseek-v4-1-flash-economy', far).multiplier, 1);
+  assert.equal(resolveConsumption('coding-plan', 'kimi-k2-8-preview', far).multiplier, 4.8);
+  assert.equal(resolveConsumption('agent-plan', 'deepseek-v4-1-flash-economy', Date.parse('2026-10-19T23:59:59+08:00')).multiplier, 2);
 });

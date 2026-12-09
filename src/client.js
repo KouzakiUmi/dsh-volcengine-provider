@@ -416,7 +416,9 @@ function ConsumptionBadge({ plan, consumption }) {
   const note = rateBadgeNote(consumption);
   const regular = formatRate(consumption.regularMultiplier);
   const active = consumption.discounted
-    ? `限时活动价，至 ${formatTime(consumption.discountEndsAt)} 结束，之后恢复常规倍率 ${regular ?? '—'}。`
+    ? (consumption.discountEndsAt
+      ? `限时活动价，至 ${formatTime(consumption.discountEndsAt)} 结束，之后恢复常规倍率 ${regular ?? '—'}。`
+      : `长期活动价，官方未公布截止时间；活动结束后恢复常规倍率 ${regular ?? '—'}。`)
     : '当前按常规倍率展示。';
   const title = plan === 'agent-plan'
     ? `Agent Plan AFP 输入/输出抵扣系数均为 ${badge.label}。${active}`

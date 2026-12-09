@@ -16,9 +16,18 @@ function validateModelRows(rows) {
 }
 // Only explicit, source-audited aliases are matched. Never strip version/date
 // suffixes or punctuation to guess whether two models have the same limits.
+// 例外：条目可显式声明 `idPrefixes` 前缀兜底（仅匹配 `前缀` 本身或 `前缀-` 开头的
+// 精确版本），用于已确认上架但精确后缀未定的模型；未声明前缀的名字仍走保守回退。
+function prefixMatch(model, id) {
+	return Array.isArray(model.idPrefixes) && model.idPrefixes.some(prefix =>
+		typeof prefix === 'string' && prefix && (id === prefix || id.startsWith(`${prefix}-`)));
+}
 function snapshotModel(plan, id) {
 	if (typeof id !== 'string') return undefined;
-	return snapshot[plan].models.find(model => model.id === id || model.aliases?.includes(id));
+	const base = snapshot[plan];
+	return base.models.find(model => model.id === id || model.aliases?.includes(id))
+		?? base.models.find(model => prefixMatch(model, id))
+		?? base.prefixModels?.find(model => model.id === id || model.aliases?.includes(id) || prefixMatch(model, id));
 }
 
 /**
@@ -59,19 +68,22 @@ export function resolveConsumption(plan, id, now = Date.now()) {
 	const discount = entry.discount;
 	const startsAt = discount ? Date.parse(discount.startsAt) : NaN;
 	const endsAt = discount ? Date.parse(discount.endsAt) : NaN;
-	const discounted = Boolean(discount && Number.isFinite(startsAt) && Number.isFinite(endsAt)
-		&& Number.isFinite(now) && now >= startsAt && now <= endsAt);
+	// 官方活动页标注「长期」的折扣没有公布截止时间：endsAt 为 null 时只校验开始时间，
+	// 徽标辅助文案按无截止处理（显示「活动」而不编造剩余天数）。
+	const openEnded = Boolean(discount) && discount.endsAt == null;
+	const discounted = Boolean(discount && Number.isFinite(startsAt) && Number.isFinite(now) && now >= startsAt
+		&& (openEnded || (Number.isFinite(endsAt) && now <= endsAt)));
 	return {
 		plan,
 		multiplier: discounted ? discount.multiplier : entry.multiplier,
 		regularMultiplier: entry.multiplier,
 		discounted,
-		...(discounted ? { discountEndsAt: discount.endsAt } : {})
+		...(discounted && !openEnded ? { discountEndsAt: discount.endsAt } : {})
 	};
 }
 
 function pinnedCapabilities(model) {
-	const { aliases: _aliases, ...capabilities } = structuredClone(model);
+	const { aliases: _aliases, idPrefixes: _prefixes, ...capabilities } = structuredClone(model);
 	return capabilities;
 }
 function fallbackCapabilities(id) {
@@ -113,7 +125,7 @@ function coreCapabilities(model) {
 		messagesThinkingMode: _mode, canDisableThinking: _disable,
 		capabilityStatus: _status, capabilityNote: _note, positioning: _positioning,
 		maxTokensCeiling: _maxCeiling, maxReasoningTokenLength: _maxReasoning,
-		toolsEnabled: _tools, imageInput: _image, ...capabilities
+		toolsEnabled: _tools, imageInput: _image, idPrefixes: _prefixes, ...capabilities
 	} = model;
 	if ('input' in capabilities) {
 		const checked = inspectInput(capabilities.input);
@@ -320,7 +332,8 @@ export function getModelRows(state, accountId, plan) {
 export function providerProfile(plan, models) {
 	const base = snapshot[assertPlan(plan)];
 	// 不再下发 provider 级 reasoning：未知与非思考模型不得被强制送入 low 档位。
-	const { reasoning: _globalReasoning, ...rest } = base;
+	// prefixModels 只是本地兜底匹配表，不是上游清单，也不进入 Core provider 配置。
+	const { reasoning: _globalReasoning, prefixModels: _prefixModels, ...rest } = base;
 	return { ...rest, models: models.map(coreCapabilities), displayName: LABELS[plan] };
 }
 

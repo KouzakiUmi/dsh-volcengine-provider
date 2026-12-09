@@ -2,6 +2,14 @@
 
 [返回主页](../README.md)
 
+## [0.2.28] — 2026-12-09
+
+- 新增 MiniMax M4（Agent Plan）：容量取真实 Plan 清单注册值 1048576/262144、text+image；思考按 MiniMax 官方目录 forced_on 常驻、low/medium/high/xhigh/max 五档、默认继承服务端。倍率常规 2，上线 8 折 1.6（至 2026-12-21）。
+- Coding Plan 为未来上架的 M4 增加声明式前缀兜底（`prefixModels` + `idPrefixes`）：只匹配 `minimax-m4` 本身或 `minimax-m4-` 开头名字，不进本地回退清单，相邻名字不继承能力。
+- 按 2026-12-09 真实清单移除已退役的 Kimi K3（快照与倍率表）；旧缓存行不再挂徽标。
+- 倍率表按官方活动页刷新：GLM 5.4 与 Kimi K3.1 Pro 折扣延期至 2027-01-31；V4.1 Flash 升级为 0.75（2026-11-25 起）；Economy 1 与 K2.8 Preview 4.8 为长期活动，`endsAt: null` 只校验开始时间，徽标显示「活动」不编造天数。
+- 回归：check/build、Node 512 项与 Python 10 项全部通过。
+
 ## [0.2.27] — 2026-12-02
 
 - ArkCli 发现不再跨出安装根向上搜索：npm 安装根下 manifest 缺失时，旧逻辑经 `createRequire` 的祖先 `node_modules` 搜索可能选中宿主其它位置的旧版副本（隔离复现命中遗留的 `1.0.65`）。现只按真实 npm 布局推导候选（wrapper 自带 binary、根内 nested、hoisted 直连），无可执行副本时明确报 `ARKCLI_MISSING`。

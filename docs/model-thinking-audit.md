@@ -1,6 +1,6 @@
 # 模型思考档位与 Messages 适配依据
 
-核验日期：2026-10-28（2026-10-27 首次核验，本次按官方原文复核并区分官方折叠规则与本地开放档位）。本文记录火山方舟 Provider 的模型思考能力、默认参数与模型级 Messages 适配约定。上下文、输出整数及当前输入模态配置见[能力快照来源](<model-capabilities.md>)。
+核验日期：2026-12-09（2026-10-27 首次核验，2026-10-28 按官方原文复核并区分官方折叠规则与本地开放档位；本次新增 MiniMax M4 的厂商目录证据）。本文记录火山方舟 Provider 的模型思考能力、默认参数与模型级 Messages 适配约定。上下文、输出整数及当前输入模态配置见[能力快照来源](<model-capabilities.md>)。
 
 ## 参数语义与来源层级
 
@@ -31,6 +31,7 @@
 | GLM 5.3 / backend `260801` | `low/high/max` | 原厂 `max`；火山 Plan 未单列 effort 默认 | 服务端默认 | 不可关闭；不提供关闭 | `enabled-effort`；省略未指定的 effort | [G](https://docs.bigmodel.cn/cn/guide/models/text/glm-5.3.md)：D；[P](https://unpkg.com/dsh-volcengine-plugin@0.8.4/plan-models.json)、[AP](https://ark.volcengine.com/region:cn-beijing/docs/agent-plan-personal-plan-overview.md)、[CP](https://ark.volcengine.com/region:cn-beijing/docs/coding-plan-personal-plan-overview.md)、[X](https://unpkg.com/dsh-volcengine-plugin@0.8.4/transport.js)：B/C | 火山该 backend 的默认、兼容别名折叠、逐模型 Messages 示例未列 |
 | GLM 5.3 Flash / Platform `260828`、Plan backend `260901` | `low/high/max` | 火山 Platform `260828` 默认 `max`；Plan `260901` 未独立列默认 | `max`，采用 Platform 对应能力声明 | 不可关闭；不提供关闭 | `enabled-effort` | [GF](https://ark.volcengine.com/models/glm-5-3-flash.md)、[T](https://ark.volcengine.com/region:cn-beijing/docs/deep-thinking.md)：A；[P](https://unpkg.com/dsh-volcengine-plugin@0.8.4/plan-models.json)、[X](https://unpkg.com/dsh-volcengine-plugin@0.8.4/transport.js)：C | 两个版本标识的默认/折叠没有逐字段等价声明；保留来源版本 |
 | GLM 5.4 / Plan `261123`（上游 `glm-5-4-261101`） | `low/high/max`（推导） | 未单列；继承服务端 | 服务端默认 | 关闭入口未获声明；不提供关闭 | `enabled-effort` | [G4](https://docs.bigmodel.cn/cn/guide/models/glm-5.4.md)、[GT](https://docs.bigmodel.cn/cn/guide/capabilities/thinking.md)：B（`reasoning_effort` 仅 GLM-5.2 及以上支持，5.3 系列仅 low/high/max，5.4 未单列档位）；[AP](https://ark.volcengine.com/region:cn-beijing/docs/agent-plan-personal-pi.md)：B；真实 Plan 清单 `enabled_thinking: true`：A | 三档与常驻为家族声明推导，不是 GLM 5.4 专属一手声明；火山深度思考表与官方 Plan 目录 0.8.5 均未收录该模型 |
+| MiniMax M4 / `minimax-m4`（上游 `minimax-m4-261201`） | `low/medium/high/xhigh/max`（厂商 effort_options；`default` 不是档位） | 厂商 `default_effort=default`（继承服务端）；火山未单列 | 服务端默认 | 不可关闭（厂商 `thinking_config.mode=forced_on`）；不提供关闭 | `enabled-effort` | [MC](https://agent.minimax.cn/mavis/api/v1/models?region=cn&buildEnv=prod)：D；真实 Agent Plan 清单 `enabled_thinking: true`：A | 火山深度思考表、Plan Pi 与官方 Plan 目录 0.8.5 均未收录；Ark 侧 `thinking.type` 逐值行为与 effort 折叠未单列；Coding Plan 尚未上架，按声明前缀兜底（见能力文档） |
 | MiniMax M3 / `minimax-m3-modelhub` | `low/medium/high` | 官方 Plan 目录 `medium` | `medium` | 官方 `off→minimal` 仅为编码声明，未直接保证完全关闭；不默认提供关闭 | `enabled-effort` | [P](https://unpkg.com/dsh-volcengine-plugin@0.8.4/plan-models.json)、[X](https://unpkg.com/dsh-volcengine-plugin@0.8.4/transport.js)：C | `minimal` 的模型级完整语义、关闭行为、其他 effort 折叠及单独 Messages 文档未列 |
 | `ark-code-latest` | 账号选择路由，无固定集合 | 随选中目标，无统一 effort 默认 | 服务端默认 | 无统一关闭保证；不默认提供关闭 | `server-default` | [P](https://unpkg.com/dsh-volcengine-plugin@0.8.4/plan-models.json)、[R](https://ark.volcengine.com/region:cn-beijing/docs/coding-plan-personal-ai-pi.md#3a775131)：B/C | 无统一固定容量、模态、档位与开关契约 |
 | Auto | 智能调度模式，无固定集合 | “默认选择”指路由模式，不是 effort 默认 | 服务端默认 | 无统一关闭保证；不默认提供关闭 | `server-default` | [R](https://ark.volcengine.com/region:cn-beijing/docs/coding-plan-personal-ai-pi.md#3a775131)、[CP](https://ark.volcengine.com/region:cn-beijing/docs/coding-plan-personal-plan-overview.md)：B | 无统一固定能力；Model Name 不支持配置为 Auto，通过控制台选择 |
@@ -48,6 +49,7 @@
 | GLM 5.3 Flash Platform `260828` | `none/minimal/low→low`、`medium/high→high`、`xhigh/max→max` | 不提供 off；官方 Plan 目录 `260901` 的六个输入键不能解释成六种独立强度 |
 | GLM 5.3 原厂 | 普通原厂 API 只接受 low/high/max；原厂 Coding Plan 有七输入折叠 | 原厂 Coding Plan 与火山 Coding Plan 不同，不将其折叠直接写成火山保证 |
 | Kimi K3、K2.8 Preview | 官方目录只有 low/high/max 同名映射 | 不套用 K3.1 的折叠 |
+| MiniMax M4 | 厂商目录只列 effort_options 同名档位与 `default`；火山折叠规则未列 | 不推导折叠；`default` 表示不发 effort、继承服务端，不是档位 |
 | MiniMax M3 | 官方目录 `off→minimal`，另列 minimal/low/medium/high | 保留编码证据；不由 off 键名推断完全关闭，不自行增加 max/xhigh 折叠 |
 
 规则来源：[火山深度思考表 T](https://ark.volcengine.com/region:cn-beijing/docs/deep-thinking.md#fc5eac89)、[V4.1 模型专页 DS](https://ark.volcengine.com/region:cn-beijing/docs/deepseek-v4-1-flash.md#reasoning-effort)、[官方 Plan 目录 P](https://unpkg.com/dsh-volcengine-plugin@0.8.4/plan-models.json)、[智谱原厂思考说明](https://docs.bigmodel.cn/cn/guide/capabilities/thinking)。
@@ -65,6 +67,7 @@
 | Kimi K3、Kimi K2.8 Preview | low、high、max | low、high、max 原值 | 无关闭入口 |
 | GLM 5.3、GLM 5.3 Flash | low、high、max | low、high、max 原值 | 无关闭入口 |
 | GLM 5.4 | low、high、max | low、high、max 原值 | 无关闭入口 |
+| MiniMax M4 | low、medium、high、xhigh、max | 五档原值 | 无关闭入口 |
 | MiniMax M3 | low、medium、high | low、medium、high 原值 | 无关闭入口 |
 | Kimi K2.7 Code | 无 | 不发送 | 不适用 |
 | ark-code-latest / Auto | 无 | 不发送 | 不适用 |
@@ -91,7 +94,7 @@
 
 [深度思考表 T](https://ark.volcengine.com/region:cn-beijing/docs/deep-thinking.md)的“支持模型”清单列出可传 `thinking.type` 的条目，含 doubao 家族（`doubao-seed-evolving`、`doubao-seed-2-1-pro-260915`、`doubao-seed-2-1-lite-260915`、`doubao-seed-2-0-mini-260428`）、`glm-5-3-flash-260828`、`deepseek-v4-1-flash-261017`、`deepseek-v4-1-flash-economy-261017`、`deepseek-v4-pro-ga-260813`、`deepseek-v4-flash-ga-260731`，以及只在平台直推的若干版本。
 
-清单未包含 `kimi-k3-1-pro-261024`、`glm-5-3-260801`、`kimi-k3-260701`、`kimi-k2-8-260901`、`minimax-m3-modelhub`，而这五款在快照中仍按 `enabled + effort` 发送 `thinking.type`。可依据的只有[官方插件 transport](https://unpkg.com/dsh-volcengine-plugin@0.8.4/transport.js)通用改写为 `enabled` 的 C 级实现；深度思考表对 K3.1 Pro 同时写有“不使用 thinking 参数”。因此这五款的 `thinking.type` 适用性标为未确认；档位、容量与模态结论不受影响，是否改用其他传输方式需进一步核验。
+清单未包含 `kimi-k3-1-pro-261024`、`glm-5-3-260801`、`kimi-k3-260701`、`kimi-k2-8-260901`、`minimax-m3-modelhub`、`minimax-m4-261201`，而这些模型在快照中仍按 `enabled + effort` 发送 `thinking.type`（kimi-k3 与 minimax-m3 已退役移除，此处保留历史证据）。可依据的只有[官方插件 transport](https://unpkg.com/dsh-volcengine-plugin@0.8.4/transport.js)通用改写为 `enabled` 的 C 级实现；深度思考表对 K3.1 Pro 同时写有“不使用 thinking 参数”。因此这些模型的 `thinking.type` 适用性标为未确认；档位、容量与模态结论不受影响，是否改用其他传输方式需进一步核验。MiniMax M4 的厂商目录另有 `variants.thinking.type=adaptive` 声明，但那是 mcode 托管网关的出站形态，不构成 Ark Messages 的逐值证据，项目沿用 enabled 约定并记录缺项。
 
 ## Messages 字段与模型级模式
 
