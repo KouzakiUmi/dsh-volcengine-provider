@@ -10,13 +10,16 @@ const CORE_PEERS = [
   '@deepseek-ai/dsh-credentials',
   '@deepseek-ai/dsh-launch-environment',
   '@deepseek-ai/dsh-typert-protocol',
+  '@deepseek-ai/dsh-tools',
+  '@deepseek-ai/dsh-attachment',
+  '@deepseek-ai/dsh-host-webserver',
 ];
-const CORE_RANGE = '>=0.2.1-rc.4 <0.3.0 || >=0.2.2-rc.1 <0.3.0';
+const CORE_RANGE = '>=0.2.1-rc.4 <0.3.0 || >=0.2.2-rc.1 <0.3.0 || 0.3.0-alpha.1';
 const PI_AI_RANGE = '>=1.1.0 <2.0.0';
 
 // 本项目 peer 范围只使用 >=、< 与 ||。这里实现该子集的比较，用于回归
 // 断言：声明在 npm 默认 semver 与宿主 includePrerelease 两种判定下都匹配
-// 已核验的两个宿主版本；不替代 npm 的完整 semver 实现。
+// 历史宿主与新增的 alpha.1 目标；不替代 npm 的完整 semver 实现。
 function parse(version) {
   const [core, pre] = String(version).split('-');
   return { tuple: core.split('.').map(Number), pre: pre ?? null };
@@ -57,25 +60,37 @@ function satisfies(version, range, { includePrerelease = false } = {}) {
   });
 }
 
-test('五个 Core peer 使用覆盖两个已核验宿主的范围', () => {
-  for (const name of CORE_PEERS) assert.equal(manifest.peerDependencies[name], CORE_RANGE, name);
+test('Core peers 匹配 alpha.1 并保留可选安装属性', () => {
+  for (const name of CORE_PEERS) {
+    assert.equal(manifest.peerDependencies[name], CORE_RANGE, name);
+    assert.equal(manifest.peerDependenciesMeta[name].optional, true, name);
+  }
+  for (const [name, version] of [
+    ['@deepseek-ai/cordis', '4.2.0-alpha.4'],
+    ['@deepseek-ai/schemastery', '3.20.0-alpha.4'],
+  ]) {
+    assert.ok(manifest.peerDependencies[name].split(' || ').includes(version), name);
+    assert.equal(manifest.peerDependenciesMeta[name].optional, true, name);
+  }
 });
 
-test('pi-ai peer 覆盖 1.1.0 与本机 1.5.0', () => {
+test('pi-ai peer 覆盖 1.1.0、1.5.0 与目标 1.9.0', () => {
   assert.equal(manifest.peerDependencies['@earendil-works/pi-ai'], PI_AI_RANGE);
   assert.ok(satisfies('1.1.0', PI_AI_RANGE));
   assert.ok(satisfies('1.5.0', PI_AI_RANGE));
+  assert.ok(satisfies('1.9.0', PI_AI_RANGE));
   assert.ok(!satisfies('2.0.0', PI_AI_RANGE));
 });
 
-test('Core 范围在 npm 默认 semver 与宿主 includePrerelease 下都匹配已核验版本', () => {
-  for (const version of ['0.2.1-rc.4', '0.2.1-rc.5', '0.2.1', '0.2.2-rc.1', '0.2.2', '0.2.9']) {
+test('Core 范围在 npm 默认 semver 与宿主 includePrerelease 下都匹配历史与目标版本', () => {
+  for (const version of ['0.2.1-rc.4', '0.2.1-rc.5', '0.2.1', '0.2.2-rc.1', '0.2.2', '0.2.9', '0.3.0-alpha.1']) {
     for (const opts of [{}, { includePrerelease: true }]) {
       assert.ok(satisfies(version, CORE_RANGE, opts), `${version} ${JSON.stringify(opts)}`);
     }
   }
   assert.ok(!satisfies('0.2.0', CORE_RANGE));
   assert.ok(!satisfies('0.3.0', CORE_RANGE));
+  assert.ok(!satisfies('0.3.0-alpha.2', CORE_RANGE));
 });
 
 test('manifest 版本为普通版本，发布到 latest 渠道', () => {
