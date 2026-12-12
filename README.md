@@ -76,7 +76,7 @@ Coding Plan 展示剩余百分比；Agent Plan 同时展示 AFP 已用量、上�
 
 ## 使用条件
 
-- **DSH Core**：`>=0.2.1-rc.4 <0.3.0 || >=0.2.2-rc.1 <0.3.0`（已核验宿主：桌面 `0.2.1-rc.4`、手机版 `0.2.2-rc.1`）；`@earendil-works/pi-ai`：`>=1.1.0 <2.0.0`（已核验 `1.1.0` 与 `1.5.0`）。
+- **DSH Core**：`>=0.2.1-rc.4 <0.3.0 || >=0.2.2-rc.1 <0.3.0 || 0.3.0-alpha.1`（已核验宿主：桌面 `0.2.1-rc.4`、手机版 `0.2.2-rc.1`；`0.3.0-alpha.1` 已对齐依赖声明，待实机验证）；`@earendil-works/pi-ai`：`>=1.1.0 <2.0.0`（已核验 `1.1.0` 与 `1.5.0`）。
 - **Node.js**：`>=22.19.0`。
 - **ArkCli**：两段式登录需支持 `arkcli auth login volc-sso --no-browser`；Phase 1 输出、session 接力与 Phase 2 解析已用真实 1.0.37（Windows）核验，真实授权码端到端登录未验收。
 - 当前支持国内个人 Agent Plan / Coding Plan。
