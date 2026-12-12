@@ -2,6 +2,10 @@
 
 [返回主页](../README.md)
 
+## 未发布
+
+- 显式兼容 DSH `0.3.0-alpha.1` 的 Core、Cordis 与 Schemastery 预发行依赖；保留旧版本范围和可选依赖标记。未在该宿主验证登录、额度或推理。
+
 ## [0.2.28] — 2026-12-09
 
 - 新增 MiniMax M4（Agent Plan）：容量取真实 Plan 清单注册值 1048576/262144、text+image；思考按 MiniMax 官方目录 forced_on 常驻、low/medium/high/xhigh/max 五档、默认继承服务端。倍率常规 2，上线 8 折 1.6（至 2026-12-21）。
