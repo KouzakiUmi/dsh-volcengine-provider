@@ -14,7 +14,7 @@ const CORE_PEERS = [
   '@deepseek-ai/dsh-attachment',
   '@deepseek-ai/dsh-host-webserver',
 ];
-const CORE_RANGE = '>=0.2.1-rc.4 <0.3.0 || >=0.2.2-rc.1 <0.3.0 || 0.3.0-alpha.1 || 0.3.0-rc.1';
+const CORE_RANGE = '>=0.2.1-rc.4 <0.3.0 || >=0.2.2-rc.1 <0.3.0 || 0.3.0-alpha.1 || 0.3.0-rc.1 || 0.3.0-rc.2';
 const PI_AI_RANGE = '>=1.1.0 <2.0.0';
 
 // 本项目 peer 范围只使用 >=、< 与 ||。这里实现该子集的比较，用于回归
@@ -83,7 +83,7 @@ test('pi-ai peer 覆盖 1.1.0、1.5.0 与目标 1.9.0', () => {
 });
 
 test('Core 范围在 npm 默认 semver 与宿主 includePrerelease 下都匹配历史与目标版本', () => {
-  for (const version of ['0.2.1-rc.4', '0.2.1-rc.5', '0.2.1', '0.2.2-rc.1', '0.2.2', '0.2.9', '0.3.0-alpha.1', '0.3.0-rc.1']) {
+  for (const version of ['0.2.1-rc.4', '0.2.1-rc.5', '0.2.1', '0.2.2-rc.1', '0.2.2', '0.2.9', '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0-rc.2']) {
     for (const opts of [{}, { includePrerelease: true }]) {
       assert.ok(satisfies(version, CORE_RANGE, opts), `${version} ${JSON.stringify(opts)}`);
     }
