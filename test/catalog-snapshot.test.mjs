@@ -358,3 +358,47 @@ test('open-ended official discounts stay active without inventing an end date', 
   assert.equal(resolveConsumption('coding-plan', 'kimi-k2-8-preview', far).multiplier, 4.8);
   assert.equal(resolveConsumption('agent-plan', 'deepseek-v4-1-flash-economy', Date.parse('2026-10-19T23:59:59+08:00')).multiplier, 2);
 });
+
+test('1214 exact Plan alias and platform ID restore catalog capabilities without rewriting IDs', () => {
+  const alias = 'deepseek-v4.1-flash-1214';
+  const version = 'deepseek-v4-1-flash-261214';
+  const unknown = 'deepseek-v4.1-flash-1214-future';
+  for (const plan of ['agent-plan', 'coding-plan']) {
+    const { models: [named, byVersion, future] } = normalizeCatalog(plan, { plan, models: [
+      { model_id: version, output_name: alias }, { model_id: version }, { model_id: unknown }
+    ] });
+    for (const [row, id] of [[named, alias], [byVersion, version]]) {
+      assert.equal(row.id, id);
+      assert.equal(row.name, 'DeepSeek V4.1 Flash 1214');
+      assert.equal(row.contextWindow, 1048576);
+      assert.equal(row.maxTokens, 393216);
+      assert.equal(row.capabilityStatus, 'documented');
+      assert.deepEqual(row.input, ['text', 'image']);
+      assert.deepEqual(row.reasoningEfforts, { off: null, low: 'low', high: 'high', max: 'max' });
+      assert.equal(row.messagesThinkingMode, 'adaptive');
+      assert.equal(resolveConsumption(plan, id, Date.parse('2026-12-14T23:59:59+08:00')).multiplier, 2.5);
+      assert.equal(resolveConsumption(plan, id, Date.parse('2026-12-15T00:00:00+08:00')).multiplier, 0.75);
+      assert.equal(resolveConsumption(plan, id, Date.parse('2027-02-01T00:00:00+08:00')).multiplier, 2.5);
+    }
+    assert.equal(future.contextWindow, 32768);
+    assert.equal(future.maxTokens, 8192);
+    assert.equal(resolveConsumption(plan, unknown), null);
+    assert.equal(catalog(plan).models.find(m => m.name === 'DeepSeek V4.1 Flash').maxTokens, 393216);
+
+    const state = initialState(), key = 'default:' + plan;
+    assert.equal(profilesFor(state)[ROUTES[plan]].models.some(m => m.id === alias), false);
+    state.catalogs[key] = { models: [{ id: alias, name: alias, contextWindow: 32768, maxTokens: 8192, input: ['text'] }] };
+    state.modelSettings[key] = { [alias]: { maxTokens: 2048 } };
+    const before = structuredClone(state);
+    const row = getModelRows(state, 'default', plan)[0];
+    assert.equal(row.defaults.contextWindow, 1048576);
+    assert.equal(row.defaults.maxTokens, 393216);
+    assert.equal(row.effective.maxTokens, 2048);
+    const core = profilesFor(state)[ROUTES[plan]].models[0];
+    assert.equal(core.id, alias);
+    assert.equal(core.contextWindow, 1048576);
+    assert.equal(core.maxTokens, 2048);
+    assert.deepEqual(core.input, ['text', 'image']);
+    assert.deepEqual(state, before);
+  }
+});

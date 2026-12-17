@@ -22,6 +22,7 @@
 | MiniMax M4 | 1048576 | 262144 | text、image | 真实 Agent Plan 清单注册值（2026-12-09，上游 `minimax-m4-261201`）；官方 Plan 目录 0.8.5 尚未收录。思考按 MiniMax 官方目录 forced_on 五档；清单另有 `max_input_tokens` 262144，当前快照无承载字段，落差见[验证记录](validation.md) |
 | Kimi K3.1 Pro | 1048576 | 131072（上限 1048576） | text、image | 厂商默认输出 131072，`max_completion_tokens` 上限 1M 可显式设置；阿里云注册 1048576/1048576 |
 | DeepSeek V4.1 Flash | 1048576 | 393216（思考时 131072） | text、image | 两套 Plan Pi 与原厂注册一致；思考模式输出上限 128K |
+| DeepSeek V4.1 Flash 1214 | 1048576 | 393216（最大思维链 131072） | text、image | [Coding Plan](https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview)、[Agent Plan](https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview) 与 [方舟模型列表](https://docs.volcengine.com/docs/ark/model-list) 标注 1024K/384K。沿用该模型族的二进制整数；仅匹配官方套餐别名和方舟版本 ID，实际请求 ID 不改写。 |
 | DeepSeek V4.1 Flash Economy | 1048576 | 393216（思考时 131072） | text、image | 官方 Plan 目录 `1048576`（Pi 的 1024000 为文案值）；思考模式输出上限 128K |
 | Kimi K2.8 Preview | 1048576 | 131072（上限 1048576） | text、image | 官方 Plan 目录 `131072`（Pi/概览的 1024k 输出为文案误抄上下文）；厂商 `max_completion_tokens` 上限 1M |
 | GLM 5.3 Flash | 1048576 | 131072 | text、image | 官方 Plan 目录 `131072`；智谱文档"128K" |
@@ -91,6 +92,7 @@ Pi 接入示例是面向配置文件的"文案值"，与模型注册的真实整
 | Doubao Seed 2.0 Mini | 0.25 | — |
 | DeepSeek V4 Flash、Doubao Seed 2.1 Lite、GLM 5.3 Flash | 0.5 | — |
 | DeepSeek V4.1 Flash Economy | 2 | 1，长期（官方未公布截止时间） |
+| DeepSeek V4.1 Flash 1214 | 2.5 | 0.75，2026-12-15 至 2027-01-31 23:59:59（[官方活动](https://docs.volcengine.com/docs/ark/agent-plan-personal-model-discount)） |
 | DeepSeek V4.1 Flash | 2.5 | 0.75，2026-11-25 起至 2027-01-31 23:59:59（11-25 前为 0.875；活动页另列长期 1.25，见下方说明） |
 | Doubao Seed Evolving、2.1 Pro | 2.5 | — |
 | MiniMax M4 | 2 | 1.6，至 2026-12-21 23:59:59（新模型上线 8 折，2026-12-08 起） |
@@ -121,7 +123,7 @@ Plan 使用 `anthropic-messages`，原生档位字段为 `output_config.effort`�
 |---|---|---|---|---|
 | Doubao Evolving、2.1 Pro、2.1 Lite | low/medium/high（官方另有 minimal 不思考、none→minimal；本地只开放三档） | high | 提供 | enabled + effort |
 | Doubao 2.0 Mini 260428 | low/medium/high（官方另有 minimal 不思考、none→minimal；本地只开放三档） | medium | 提供 | enabled + effort |
-| DeepSeek V4.1 Flash / Economy 261017 | low/high/max（官方 minimal→low；本地未开放 minimal） | high | 提供 | adaptive + effort |
+| DeepSeek V4.1 Flash 1214 / Flash 与 Economy 261017 | low/high/max（官方 minimal→low；本地未开放 minimal） | high | 提供 | adaptive + effort |
 | DeepSeek V4 Pro / Flash GA | low/high/max（官方 none/minimal→关闭；本地用关闭入口表达） | high | 提供 | enabled + effort |
 | Kimi K3.1 Pro | low/high/max；常驻思考，只开放三档 | max | 不提供 | enabled + effort |
 | Kimi K3 | low/high/max；常驻思考 | 服务端默认，官方未列档位默认 | 不提供 | enabled + effort |
