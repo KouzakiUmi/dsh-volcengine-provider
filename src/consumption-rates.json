@@ -53,6 +53,18 @@
         "endsAt": "2027-01-31T23:59:59+08:00"
       }
     },
+    "deepseek-v4.1-flash-1214": {
+      "ids": [
+        "deepseek-v4.1-flash-1214",
+        "deepseek-v4-1-flash-261214"
+      ],
+      "multiplier": 2.5,
+      "discount": {
+        "multiplier": 0.75,
+        "startsAt": "2026-12-15T00:00:00+08:00",
+        "endsAt": "2027-01-31T23:59:59+08:00"
+      }
+    },
     "deepseek-v4.1-flash-economy": {
       "ids": [
         "deepseek-v4-1-flash-economy-261017",

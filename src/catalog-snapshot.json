@@ -452,6 +452,36 @@
         ],
         "positioning": "轻量编程专用款，256K/32K 容量，即将下线，适合存量任务过渡。"
       }
+    ],
+    "prefixModels": [
+      {
+        "id": "deepseek-v4.1-flash-1214",
+        "name": "DeepSeek V4.1 Flash 1214",
+        "defaultReasoning": "high",
+        "messagesThinkingMode": "adaptive",
+        "canDisableThinking": true,
+        "capabilityStatus": "documented",
+        "contextWindow": 1048576,
+        "maxTokens": 393216,
+        "input": [
+          "text",
+          "image"
+        ],
+        "reasoningEfforts": {
+          "off": null,
+          "low": "low",
+          "high": "high",
+          "max": "max"
+        },
+        "aliases": [
+          "deepseek-v4-1-flash-261214"
+        ],
+        "compat": {
+          "forceAdaptiveThinking": true
+        },
+        "positioning": "1214 版，强化长程 Agent 任务。",
+        "maxReasoningTokenLength": 131072
+      }
     ]
   },
   "coding-plan": {
@@ -876,6 +906,34 @@
       }
     ],
     "prefixModels": [
+      {
+        "id": "deepseek-v4.1-flash-1214",
+        "name": "DeepSeek V4.1 Flash 1214",
+        "defaultReasoning": "high",
+        "messagesThinkingMode": "adaptive",
+        "canDisableThinking": true,
+        "capabilityStatus": "documented",
+        "contextWindow": 1048576,
+        "maxTokens": 393216,
+        "input": [
+          "text",
+          "image"
+        ],
+        "reasoningEfforts": {
+          "off": null,
+          "low": "low",
+          "high": "high",
+          "max": "max"
+        },
+        "aliases": [
+          "deepseek-v4-1-flash-261214"
+        ],
+        "compat": {
+          "forceAdaptiveThinking": true
+        },
+        "positioning": "1214 版，强化长程 Agent 任务。",
+        "maxReasoningTokenLength": 131072
+      },
       {
         "id": "minimax-m4",
         "name": "MiniMax M4",

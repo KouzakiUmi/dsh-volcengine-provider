@@ -20,7 +20,7 @@ const { LlmRuntime } = await import('@deepseek-ai/dsh-llm');
 const { TypertRegistry } = await import('@deepseek-ai/dsh-typert-registry');
 const { CredentialProvider } = await import('@deepseek-ai/dsh-credentials');
 const { initialState, ROUTES } = await import('../src/state.mjs');
-const { getModelRows } = await import('../src/catalog.mjs');
+const { getModelRows, snapshot } = await import('../src/catalog.mjs');
 const plugin = await import('../src/index.mjs');
 
 const tempRoot = resolve(tmpdir());
@@ -47,6 +47,13 @@ async function capture(stream) {
 
 try {
   const seed = initialState();
+  const flash1214 = 'deepseek-v4.1-flash-1214';
+  for (const plan of ['agent-plan', 'coding-plan']) {
+    seed.catalogs['default:' + plan] = {
+      source: 'arkcli', updatedAt: '2026-12-17T00:00:00Z',
+      models: [...snapshot[plan].models, { id: flash1214, name: flash1214, contextWindow: 32768, maxTokens: 8192 }]
+    };
+  }
   const statePath = join(home, 'state.json');
   await writeFile(statePath, JSON.stringify(seed));
   for (const implementation of [TypertRegistry, LlmRuntime, FixtureCredentials]) {
@@ -59,6 +66,11 @@ try {
   let view = await service.invoke({ op: 'read' });
   for (const plan of ['agent-plan', 'coding-plan']) {
     const provider = ROUTES[plan];
+    const flashInfo = await ctx.llm.resolveModelInfo(provider, flash1214);
+    assert.equal(flashInfo.id, flash1214);
+    assert.equal(flashInfo.context.contextWindow, 1048576);
+    assert.equal(flashInfo.defaultMaxTokens, 393216);
+    assert.deepEqual(flashInfo.inputModalities, ['text', 'image']);
     const row = getModelRows(seed, 'default', plan).find(item => item.name === '豆包 Seed 2.1 Pro');
     assert.ok(row);
     const base = { op: 'saveModelSettings', accountId: 'default', plan, modelId: row.id };
@@ -86,5 +98,5 @@ try {
   for (const fork of forks.reverse()) await fork.dispose();
   assert.equal(dirname(home), tempRoot);
   assert.match(basename(home), /^ark-capability-smoke-[A-Za-z0-9]+$/);
-  await rm(home, { recursive: true, force: true });
+  await rm(home, { recursive: true, force: true, maxRetries: 5 });
 }
