@@ -1,5 +1,12 @@
 # 验证记录
 
+## 清单驱动模型能力与保守思考协议（2026-12-25）
+
+- 依据：现有真实 Plan 清单样本（2026-12-09）已返回 `context_window`、`max_completion_tokens`、`input_modalities`、`enabled_thinking`；例如 MiniMax M4 为 1048576 / 262144 / text+image / true。`max_input_tokens` 当前没有承载字段，`output_modalities` 不进入 Core 目录。
+- 行为：官方清单中合法的容量与模态字段优先于本地快照；`observedCapabilities` 随目录缓存，读取缓存时重新合并进能力。命中快照的模型保留其思考协议；未命中模型无推测思考档位，默认继承服务端。`ark-code-latest` 不使用原始能力字段；缺失或非法字段走保守回退，不做字符串转数字；仅保留去重后的 text/image。
+- 回归：`node scripts/check.mjs`、`node scripts/build.mjs`、Node、Python 和差异检查由本次 CI 验证。新增用例覆盖新模型容量与图片输入进入目录及 Core、旧缓存以已保存的实测字段覆盖过期的顶层值、清单覆盖旧快照且保留思考协议、输出大于上游上下文时收敛、未知思考能力保守回退、非法字段回退和控制路由隔离；更新既有未知模型兜底测试。
+- 未覆盖：未在真实 DSH 会话中调用清单刚发现的新模型；未知模型思考协议与档位未核实。上游清单仍为运行时来源，后续变更以真实拉取结果为准。
+
 ## MiniMax M4 上架与模型表刷新（2026-12-09）
 
 - 真实账号清单（ArkCli 1.0.70，插件隔离身份，2026-12-09）：`agent-plan`（tier medium）返回 `minimax-m4`，上游 `model_id` `minimax-m4-261201`，`context_window` 1048576、`max_input_tokens` 262144、`max_completion_tokens` 262144、`input_modalities` text/image、`output_modalities` text、`enabled_thinking: true`；`coding-plan`（tier pro）未返回该模型。两套餐清单均已不含 `kimi-k3`，快照与倍率表按当前清单移除；`kimi-k2.7-code` 仍在清单，保留。`max_input_tokens` 当前快照无承载字段，仅在此留档。

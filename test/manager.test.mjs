@@ -1386,3 +1386,29 @@ test('oauthExpiry 按绑定缓存；clearCaches 后重读磁盘，重新登录�
 	await bindOAuthWithToken(controller, dir, '33333333-3333-4333-8333-333333333333', exp + 7200);
 	assert.equal(await controller.oauthExpiry(controller.owner('default'), controller.store.current.oauth.default), new Date((exp + 7200) * 1000).toISOString());
 });
+
+
+test('catalog refresh persists observed limits and validates new output stops after reload', async () => {
+  const id='kimi-k3-1-pro-261024', plan='agent-plan';
+  let capacity=1048576;
+  const {controller,dir,statePath}=await setup({models:()=>({plan,models:[{model_id:id,context_window:capacity,max_completion_tokens:32768,input_modalities:['text','image']}]})});
+  let view=await controller.read();
+  view=await controller.invoke({op:'saveAccount',revision:view.revision,account:{id:'second',label:'第二账号',cliProfile:'work-1'}});
+  view=await controller.invoke({op:'models',accountId:'second',plan,revision:view.revision});
+  view=await controller.invoke({op:'saveModelSettings',accountId:'second',plan,modelId:id,settings:{maxTokens:131072,temperature:0.2},revision:view.revision});
+  capacity=65536;
+  view=await controller.invoke({op:'models',accountId:'second',plan,revision:view.revision});
+  const raw=JSON.parse(await readFile(statePath,'utf8'));
+  assert.deepEqual(raw.catalogs['second:agent-plan'].models[0].observedCapabilities,{contextWindow:65536,maxTokens:32768,input:['text','image']});
+  const {controller:reopened}=await setup({root:dir});
+  view=await reopened.read();
+  const row=view.catalogs.find(x=>x.accountId==='second'&&x.plan===plan).models[0];
+  assert.equal(row.defaults.maxTokensCeiling,65536);
+  assert.equal(row.effective.maxTokens,65536);
+  assert.equal(row.settings.maxTokens,131072);
+  await assert.rejects(()=>reopened.invoke({op:'saveModelSettings',accountId:'second',plan,modelId:id,settings:{maxTokens:131072,temperature:0.2},revision:view.revision}),/contextWindow/);
+  view=await reopened.invoke({op:'saveModelSettings',accountId:'second',plan,modelId:id,settings:{maxTokens:65536,temperature:0.2},revision:view.revision});
+  const repaired=view.catalogs.find(x=>x.accountId==='second'&&x.plan===plan).models[0];
+  assert.deepEqual(repaired.settings,{maxTokens:65536,temperature:0.2});
+  assert.equal(repaired.settingsWarning,undefined);
+});

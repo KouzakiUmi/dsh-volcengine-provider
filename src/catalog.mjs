@@ -86,16 +86,18 @@ function pinnedCapabilities(model) {
 	const { aliases: _aliases, idPrefixes: _prefixes, ...capabilities } = structuredClone(model);
 	return capabilities;
 }
-function fallbackCapabilities(id) {
+function fallbackCapabilities(id, observed = false) {
 	const dynamic = id === CONSOLE_ROUTE_ID;
 	return {
 		contextWindow: 32768, maxTokens: 8192, input: ['text'], reasoningEfforts: false,
 		compat: { forceAdaptiveThinking: false }, defaultReasoning: null,
 		messagesThinkingMode: 'server-default', canDisableThinking: null,
-		capabilityStatus: dynamic ? 'dynamic' : 'unknown', capabilityUnverified: true,
+		capabilityStatus: dynamic ? 'dynamic' : observed ? 'partial' : 'unknown', capabilityUnverified: true,
 		capabilityNote: dynamic
 			? '该条目是控制台路由（Ark Code Latest），能力随控制台所选目标模型变化，未声明统一思考档位。'
-			: '该精确版本尚无固化能力资料，采用保守配置。'
+			: observed
+				? '已核实字段取自官方模型清单；思考档位与协议未核实，默认继承服务端。'
+				: '该精确版本尚无固化能力资料，采用保守配置。'
 	};
 }
 // Core 只支持文本与图片两种输入模态；目录声明的其它模态（含音视频）不被接受。
@@ -119,13 +121,49 @@ function inspectInput(modalities) {
 	}
 	return { input: [...modalities] };
 }
+function observedFromRaw(row) {
+	return cleanObserved({
+		contextWindow: row.context_window,
+		maxTokens: row.max_completion_tokens,
+		input: row.input_modalities
+	});
+}
+function cleanObserved(value) {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+	const observed = {};
+	const contextWindow = positiveInteger(value.contextWindow);
+	if (contextWindow !== undefined) observed.contextWindow = contextWindow;
+	const maxTokens = positiveInteger(value.maxTokens);
+	if (maxTokens !== undefined) observed.maxTokens = maxTokens;
+	if (Array.isArray(value.input)) {
+		const input = value.input.filter((modality, index, all) =>
+			CORE_INPUT_MODALITIES.includes(modality) && all.indexOf(modality) === index);
+		if (input.length) observed.input = input;
+	}
+	return Object.keys(observed).length ? observed : undefined;
+}
+function applyObserved(base, observed) {
+	if (!observed) return base;
+	const next = { ...base };
+	if (observed.contextWindow !== undefined) next.contextWindow = observed.contextWindow;
+	if (observed.maxTokens !== undefined) next.maxTokens = observed.maxTokens;
+	if (observed.input !== undefined) next.input = [...observed.input];
+	const contextWindow = positiveInteger(next.contextWindow);
+	if (contextWindow !== undefined && next.maxTokens > contextWindow) next.maxTokens = contextWindow;
+	if (positiveInteger(next.maxTokensCeiling) !== undefined) {
+		next.maxTokensCeiling = Math.max(next.maxTokensCeiling, next.maxTokens);
+		if (contextWindow !== undefined) next.maxTokensCeiling = Math.min(next.maxTokensCeiling, contextWindow);
+	}
+	return next;
+}
 function coreCapabilities(model) {
 	const {
 		aliases: _aliases, capabilityUnverified: _unverified, defaultReasoning: _default,
 		messagesThinkingMode: _mode, canDisableThinking: _disable,
 		capabilityStatus: _status, capabilityNote: _note, positioning: _positioning,
 		maxTokensCeiling: _maxCeiling, maxReasoningTokenLength: _maxReasoning,
-		toolsEnabled: _tools, imageInput: _image, idPrefixes: _prefixes, ...capabilities
+		toolsEnabled: _tools, imageInput: _image, idPrefixes: _prefixes,
+		observedCapabilities: _observed, ...capabilities
 	} = model;
 	if ('input' in capabilities) {
 		const checked = inspectInput(capabilities.input);
@@ -151,11 +189,21 @@ function displayName(id, candidate, pinned) {
 function reconcileModel(plan, row) {
 	const id = canonicalModelId(row.id);
 	const pinned = snapshotModel(plan, id);
+	const observed = cleanObserved(row.observedCapabilities);
 	if (!pinned) {
-		const fallback = fallbackCapabilities(id);
-		return { ...fallback, ...structuredClone(row), id, name: displayName(id, row.name) };
+		const fallback = fallbackCapabilities(id, Boolean(observed));
+		const merged = applyObserved({ ...fallback, ...structuredClone(row) }, observed);
+		// A prior experimental catalog may have cached guessed reasoning fields. Capacity
+		// observations cannot establish a thinking protocol; user overrides are separate.
+		if (observed || row.capabilityUnverified === true || row.capabilityStatus === 'unknown') {
+			for (const key of ['reasoningEfforts', 'defaultReasoning', 'messagesThinkingMode', 'canDisableThinking', 'capabilityStatus', 'capabilityNote', 'capabilityUnverified']) merged[key] = fallback[key];
+			merged.compat = { ...merged.compat, forceAdaptiveThinking: false };
+		}
+		return { ...merged, id, name: displayName(id, row.name) };
 	}
-	return { ...pinnedCapabilities(pinned), id, name: displayName(id, row.name, pinned) };
+	const base = pinnedCapabilities(pinned);
+	const merged = id === CONSOLE_ROUTE_ID ? base : applyObserved(base, observed);
+	return { ...merged, id, name: displayName(id, row.name, pinned) };
 }
 export function normalizeCatalog(plan, response) {
 	assertPlan(plan);
@@ -172,8 +220,12 @@ export function normalizeCatalog(plan, response) {
 		try { assertModelId(id); } catch { throw new Error('模型目录包含非法或重复 ID'); }
 		seen.add(source);
 		const known = snapshotModel(plan, id) ?? snapshotModel(plan, row.model_id);
+		const observed = id === CONSOLE_ROUTE_ID ? undefined : observedFromRaw(row);
+		const base = known ? pinnedCapabilities(known) : fallbackCapabilities(id, Boolean(observed));
+		const merged = applyObserved(base, observed);
 		return {
-			...(known ? pinnedCapabilities(known) : fallbackCapabilities(id)),
+			...merged,
+			...(observed ? { observedCapabilities: observed } : {}),
 			id, name: displayName(id, row.model_name, known)
 		};
 	});
