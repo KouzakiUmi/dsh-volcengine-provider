@@ -43,7 +43,7 @@ export class ArkController {
     this.store = new StateStore(statePath);
     this.resolveRef = resolveRef; this.cliFactory = cliFactory; this.fetchImpl = fetchImpl;
     this.credentialWriter = credentialWriter;
-    this.life = new AbortController(); this.disposed = false; this.cache = new Map(); this.inflight = new Map();
+    this.life = new AbortController(); this.disposed = false; this.inflight = new Map();
     this.inferenceCache = new Map(); this.inferenceInflight = new Map(); this.cacheGeneration = 0;
     this.identityCache = new Map(); this.identityInflight = new Map();
     this.expiryCache = new Map();
@@ -56,7 +56,7 @@ export class ArkController {
       this.inferenceFailure.clear(); this.quotaFailures.clear(); this.catalogFailures.clear();
     } });
     this.collectorTimer = null; this.collecting = false;
-    this.oauth = new ArkOAuth({ spawn: spawnImpl, onSuccess: (id, rev, signal, homeId) => this.bindLogin(id, rev, signal, homeId),
+    this.oauth = new ArkOAuth({ spawn: spawnImpl, onSuccess: (...args) => this.bindLogin(...args),
       onUpdateRequired: path => this.arkCliRuntime.noteUpdateRequired(path) });
     this.onChange = async () => {}; this.operations = Promise.resolve();
   }
@@ -93,7 +93,7 @@ export class ArkController {
    */
   clearCaches({ quotas = false, persist = true } = {}) {
     this.cacheGeneration++;
-    this.cache.clear(); this.inflight.clear(); this.inferenceCache.clear(); this.inferenceInflight.clear();
+    this.inflight.clear(); this.catalogInflight.clear(); this.inferenceCache.clear(); this.inferenceInflight.clear();
     this.identityCache.clear(); this.identityInflight.clear(); this.inferenceFailure.clear();
     this.expiryCache.clear(); this.quotaFailures.clear(); this.catalogFailures.clear();
     if (quotas) {
@@ -163,7 +163,7 @@ export class ArkController {
     this.identityInflight.set(key, task);
     return task;
   }
-  async read() {
+  async read(retryOnChange = true) {
     const state = this.store.current;
     if (!state) throw new Error(this.routingError || '无法读取账号元数据；原文件未覆盖');
     const accounts = await Promise.all(state.accounts.map(async owner => {
@@ -184,6 +184,11 @@ export class ArkController {
         ...(credentialError ? { credentialError: '凭据服务检查失败；可编辑引用或稍后刷新重试。' } : {}),
         hasApiKeys, hasQuotaKeys, hasQuotaAccess, authMode: oauth ? 'oauth' : 'references' };
     }));
+    // 登录绑定可在查询凭据时独立提交，不能把旧账号与新登录结果拼成一份快照。
+    if (state !== this.store.current) {
+      if (retryOnChange && !this.disposed) return this.read(false);
+      throw new Error('读取期间账号状态多次更新，请刷新状态确认最新结果。');
+    }
     return {
       revision: revision(state), accounts, active: { ...state.active }, enabled: { ...state.enabled }, routes: ROUTES,
       canStoreCredentials: Boolean(this.credentialWriter?.()),
@@ -191,7 +196,7 @@ export class ArkController {
       ...(this.appliedAccounts ? { appliedAccounts: structuredClone(this.appliedAccounts) } : {}),
       catalogs: state.accounts.flatMap(a => PLANS.map(plan => {
         const status = catalogStatus(state, a.id, plan);
-        const models = getModelRows(state, a.id, plan);
+        const models = getModelRows(state, a.id, plan, status);
         return {
           accountId: a.id, plan,
           count: status.broken ? 0 : status.count,
@@ -204,7 +209,7 @@ export class ArkController {
       })), login: this.oauth.status(),
       media: { ...state.media },
       // 中间层：额度快照随 read 一起下发，设置页首屏不需要再发查询请求。
-      quotas: this.snapshotView().quotas
+      quotas: this.quotaView(state)
     };
   }
   /**
@@ -224,7 +229,7 @@ export class ArkController {
     if (!this.disposed) this.expiryCache.set(key, value);
     return value;
   }
-  async bindLogin(id, rev, signal, homeId) {
+  async bindLogin(id, rev, signal, homeId, beforeCommit) {
     const owner = this.owner(id);
     const cli = await this.cli(owner, homeId ? { homeId } : undefined);
     const identity = await cli.whoami(signal);
@@ -237,29 +242,34 @@ export class ArkController {
       // A new login may be a different cloud identity; its old remote catalog is no longer authoritative.
       for (const plan of PLANS) delete next.catalogs[`${id}:${plan}`];
       return next;
-    }, { signal });
+    }, { signal, beforeCommit });
     this.clearCaches({ quotas: true });
     // Identity was already verified and committed. A routing failure is a separate, visible state.
     try { await this.onChange(); }
     catch { this.routingError ??= '登录身份已保存，但模型路由更新失败；此前可用路由仍保留。'; }
   }
   /** 账号+套餐的采集指纹：身份、绑定或凭据引用变化后旧快照自动失效。 */
-  quotaFingerprint(id) {
-    const owner = this.store.current?.accounts.find(a => a.id === id);
+  quotaFingerprint(id, state = this.store.current) {
+    const owner = state?.accounts.find(a => a.id === id);
     if (!owner) return null;
-    return revision({ owner, binding: this.store.current.oauth?.[id] });
+    return revision({ owner, binding: state.oauth?.[id] });
   }
-  /** 中间层视图：Client 只读这里，不触发任何上游请求。 */
-  snapshotView() {
+  /** 先匹配身份再复制展示字段，避免在轮询时克隆无关条目。 */
+  quotaView(state) {
     const quotas = {};
-    for (const [key, entry] of Object.entries(this.quotaSnapshots.map())) {
-      const [id] = key.split(':');
-      const fingerprint = this.quotaFingerprint(id);
-      if (!fingerprint) continue;
-      if (!this.quotaSnapshots.get(key, fingerprint)) continue;
-      quotas[key] = entry;
+    for (const owner of state?.accounts ?? []) {
+      const fingerprint = revision({ owner, binding: state.oauth?.[owner.id] });
+      for (const plan of PLANS) {
+        const key = `${owner.id}:${plan}`;
+        const entry = this.quotaSnapshots.get(key, fingerprint);
+        if (entry) quotas[key] = { at: entry.at, value: structuredClone(entry.value) };
+      }
     }
-    return { revision: revision(this.store.current), quotas };
+    return quotas;
+  }
+  snapshotView() {
+    const state = this.store.current;
+    return { revision: revision(state), quotas: this.quotaView(state) };
   }
   /**
    * Client 读额度：有中间层快照就直接返回，过期只在后台补采，读取本身不等上游。
@@ -302,17 +312,21 @@ export class ArkController {
       const cached = this.quotaSnapshots.get(key, fingerprint)?.value ?? failure.value;
       if (cached) return Promise.resolve(structuredClone(cached));
     }
+    const stale = () => this.disposed || generation !== this.cacheGeneration || fingerprint !== this.quotaFingerprint(id);
     const task = this.withQuotaLock(id, async () => {
-      await Promise.resolve();
       let value;
       const base = { accountId: id, plan, updatedAt: new Date().toISOString() };
+      const changed = () => ({ ...base, state: 'error', windows: [], error: '账号配置已改变，请刷新额度' });
       try {
+        // 等待同账号的前一请求或异步准备凭据时，账号可能已被删除或重新绑定。
+        if (stale()) return changed();
         let parsed;
         if (binding) {
           const profile = binding.profiles[plan];
           if (!profile) value = { ...base, state: 'no-key', windows: [], error: '此 OAuth 账号未绑定该订阅' };
           else {
             const cli = await this.cli(owner, binding);
+            if (stale()) return changed();
             const action = plan === 'agent-plan' ? 'usage.get_afp_usage' : 'usage.get_coding_plan_usage';
             // 额度查询是后台刷新：给比默认更短的超时，避免 CLI 卡住时占着账号串行锁。
             const raw = await cli.run(['api', action, '--params', '{}', '--profile', profile], { signal: this.life.signal, timeout: 15000 });
@@ -322,7 +336,9 @@ export class ArkController {
           }
         } else {
           const accessKeyId = owner.accessKeyRef ? await this.resolveRef(owner.accessKeyRef) : undefined;
+          if (stale()) return changed();
           const secretAccessKey = owner.secretKeyRef ? await this.resolveRef(owner.secretKeyRef) : undefined;
+          if (stale()) return changed();
           if (!accessKeyId || !secretAccessKey) value = { ...base, state: 'no-key', windows: [], error: '额度查询需要 IAM AK/SK，不是推理 API Key；也可使用网页登录' };
           else parsed = await fetchUsage(plan, { accessKeyId, secretAccessKey }, { ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}), signal: this.life.signal });
         }
@@ -344,9 +360,10 @@ export class ArkController {
               ? '额度查询超时或网络不可用；稍后会自动重试'
               : '额度读取失败；请检查该账号的鉴权、权限、网络及 CLI 版本'
         };
+      } finally {
+        if (this.inflight.get(key) === task) this.inflight.delete(key);
       }
-      if (this.inflight.get(key) === task) this.inflight.delete(key);
-      if (this.disposed || generation !== this.cacheGeneration || fingerprint !== this.quotaFingerprint(id)) return { ...base, state: 'error', windows: [], error: '账号配置已改变，请刷新额度' };
+      if (stale()) return changed();
       const merged = this.mergeQuotaSnapshot(key, fingerprint, value);
       this.quotaSnapshots.set(key, fingerprint, merged);
       // 合并后的 state 可能是上次成功的 ok（保留窗口）；退避与否必须看本次采集结果。
@@ -360,6 +377,12 @@ export class ArkController {
     this.inflight.set(key, task);
     return task;
   }
+  /** 只串行化本地提交，不在等待后台 CLI 的时候阻塞设置读写。 */
+  enqueue(operation) {
+    const next = this.operations.then(operation);
+    this.operations = next.catch(() => {});
+    return next;
+  }
   /** 采集模型目录并写回状态文件；失败退避，冲突交给下一轮重试。 */
   collectCatalog(plan, id) {
     assertPlan(plan);
@@ -367,22 +390,30 @@ export class ArkController {
     const binding = this.store.current.oauth[id];
     const profile = binding ? binding.profiles[plan] : owner.cliProfile;
     const key = `${id}:${plan}`;
-    if (!profile) return Promise.resolve(undefined);
+    if (!profile || this.disposed || this.oauth.active) return Promise.resolve(undefined);
     const running = this.catalogInflight.get(key);
     if (running) return running;
     const failure = this.catalogFailures.get(key);
     if (failure && failure.until > Date.now()) return Promise.resolve(undefined);
+    const generation = this.cacheGeneration;
+    const fingerprint = this.quotaFingerprint(id);
+    const stale = () => this.disposed || this.oauth.active || generation !== this.cacheGeneration || fingerprint !== this.quotaFingerprint(id);
     const task = (async () => {
       try {
-        const catalog = normalizeCatalog(plan, await (await this.cli(owner)).models(plan, profile, this.life.signal));
-        if (this.disposed) return undefined;
-        // 采集写入可能撞上用户编辑：跳过后下一轮再试，不覆盖别人刚保存的设置。
-        await this.store.mutate(revision(this.store.current), next => { next.catalogs[key] = catalog; return next; });
-        this.catalogFailures.delete(key);
-        try { await this.onChange(); }
-        catch { this.routingError ??= '模型路由更新失败；设置已同步，实际路由仍为此前账号。'; }
-        return catalog;
+        const cli = await this.cli(owner, binding);
+        if (stale()) return;
+        const catalog = normalizeCatalog(plan, await cli.models(plan, profile, this.life.signal));
+        // 两套餐可并发获取，但按提交顺序取 revision。登录期间不能改变其绑定版本。
+        return await this.enqueue(async () => {
+          if (stale()) return;
+          await this.store.mutate(revision(this.store.current), next => { next.catalogs[key] = catalog; return next; }, { signal: this.life.signal });
+          this.catalogFailures.delete(key);
+          try { await this.onChange(); }
+          catch { this.routingError ??= '模型路由更新失败；设置已同步，实际路由仍为此前账号。'; }
+          return catalog;
+        });
       } catch (error) {
+        if (stale()) return;
         // 与用户编辑撞 revision 不是故障：跳过这一轮，不进入长退避。
         if (!/设置已改变/.test(String(error?.message ?? ''))) {
           const count = Math.min((this.catalogFailures.get(key)?.count ?? 0) + 1, 4);
@@ -435,7 +466,7 @@ export class ArkController {
     if (!request || typeof request !== 'object') throw new Error('请求格式错误');
     const { op } = request;
     if (op === 'read') {
-      const read = this.operations.then(async () => {
+      return this.enqueue(async () => {
         if (await this.store.refresh()) {
           this.clearCaches();
           try { await this.onChange(); }
@@ -443,8 +474,6 @@ export class ArkController {
         }
         return this.read();
       });
-      this.operations = read.catch(() => {});
-      return read;
     }
     if (op === 'loginStatus') return this.oauth.status();
     if (op === 'arkCliStatus') return this.arkCliRuntime.status();
@@ -457,9 +486,7 @@ export class ArkController {
     if (op === 'submitLoginCode') return this.oauth.submitCode(request.jobId, request.code);
     if (op === 'quota') return this.quota(request.plan, request.accountId, request.force === true);
     // Serialize account/model/login mutations across all browser tabs.
-    const next = this.operations.then(() => this.change(request));
-    this.operations = next.catch(() => {});
-    return next;
+    return this.enqueue(() => this.change(request));
   }
   async change(request) {
     if (request.revision !== revision(this.store.current)) throw new Error('设置已改变，请刷新后重试');
@@ -488,6 +515,9 @@ export class ArkController {
       if (op === 'saveAccount') {
         const owner = savedAccount.owner;
         const index = next.accounts.findIndex(a => a.id === owner.id);
+        if (!next.oauth[owner.id] && next.accounts[index]?.cliProfile !== owner.cliProfile) {
+          for (const p of PLANS) delete next.catalogs[`${owner.id}:${p}`];
+        }
         if (index < 0) next.accounts.push(owner); else next.accounts[index] = owner;
       } else if (op === 'removeAccount') {
         this.owner(accountId);
@@ -551,7 +581,7 @@ export class ArkController {
       }
       else throw new Error('未知操作');
       return next;
-    }, savedAccount?.stage ? { stage: savedAccount.stage, signal: this.life.signal } : undefined);
+    }, { stage: savedAccount?.stage, signal: this.life.signal });
     this.clearCaches(); await this.onChange(); return this.read();
   }
   prepareAccount(request) {
@@ -618,5 +648,9 @@ export class ArkController {
       }
     };
   }
-  dispose() { this.disposed = true; this.stopCollector(); this.oauth.dispose(); this.life.abort(); this.clearCaches({ quotas: true, persist: false }); this.quotaSnapshots.close(); }
+  dispose() {
+    this.disposed = true; this.stopCollector(); this.oauth.dispose(); this.life.abort();
+    this.clearCaches({ quotas: true, persist: false });
+    return this.quotaSnapshots.close();
+  }
 }

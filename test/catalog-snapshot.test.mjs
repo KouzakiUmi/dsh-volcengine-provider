@@ -73,6 +73,9 @@ test('a catalog listing both auto and ark-code-latest collapses to one usable ro
       { model_id: 'ark-code-latest', model_name: 'ark-code-latest', output_name: 'ark-code-latest' }
     ] });
     assert.deepEqual(refreshed.models.map(model => model.id), ['ark-code-latest']);
+    for (const [first, second] of [['auto', 'ark-code-latest'], ['ark-code-latest', 'auto']]) {
+      assert.throws(() => normalizeCatalog(plan, { plan, models: [first, second, second].map(model_id => ({ model_id })) }), /重复 ID/);
+    }
     // 同一个原始 ID 重复出现仍是坏目录，不能被静默吞掉。
     assert.throws(() => normalizeCatalog(plan, { plan, models: [
       { model_id: 'auto', output_name: 'auto' },

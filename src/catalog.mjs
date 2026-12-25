@@ -161,28 +161,23 @@ export function normalizeCatalog(plan, response) {
 	assertPlan(plan);
 	if (response?.plan !== plan || !Array.isArray(response.models)) throw new Error('模型目录响应与所选订阅不匹配');
 	if (response.models.length > 1000) throw new Error('模型目录过大');
-	// 归一后的路由 ID -> 上游原始 ID，用于区分“坏目录重复”和“同一路由的两个名字”。
-	const seen = new Map();
+	// 先检查原始名字重复，最后再合并归一到同一路由的不同名字。
+	const seen = new Set();
 	const models = response.models.map(row => {
 		if (!row || typeof row !== 'object' || Array.isArray(row)) throw new Error('模型目录包含非法或重复 ID');
 		const source = row.output_name || row.model_id;
 		const id = canonicalModelId(source);
 		if (typeof id !== 'string' || !modelId.test(id)) throw new Error('模型目录包含非法或重复 ID');
-		// 同一个原始 ID 出现两次仍是坏目录；只把归一到同一路由的两个不同名字合并。
-		if (seen.has(id)) {
-			const previous = seen.get(id);
-			if (previous === source) throw new Error('模型目录包含非法或重复 ID');
-			return null;
-		}
+		if (seen.has(source)) throw new Error('模型目录包含非法或重复 ID');
 		try { assertModelId(id); } catch { throw new Error('模型目录包含非法或重复 ID'); }
-		seen.set(id, source);
+		seen.add(source);
 		const known = snapshotModel(plan, id) ?? snapshotModel(plan, row.model_id);
 		return {
 			...(known ? pinnedCapabilities(known) : fallbackCapabilities(id)),
 			id, name: displayName(id, row.model_name, known)
 		};
 	});
-	return { models: models.filter(Boolean), source: 'arkcli', updatedAt: new Date().toISOString() };
+	return { models: uniqueById(models), source: 'arkcli', updatedAt: new Date().toISOString() };
 }
 export function usableModels(catalog, plan) {
 	assertPlan(plan);
@@ -278,8 +273,7 @@ export function catalogStatus(state, accountId, plan) {
  * 某个账号套餐的完整模型目录：默认能力、用户覆盖与有效参数一次给出。
  * 目录损坏时不抛错，交由调用方按 invalid-cache 处理。
  */
-export function getModelRows(state, accountId, plan) {
-	const status = catalogStatus(state, accountId, plan);
+export function getModelRows(state, accountId, plan, status = catalogStatus(state, accountId, plan)) {
 	const bucket = bucketOf(state, `${accountId}:${plan}`);
 	const overrides = bucket && typeof bucket === 'object' && !Array.isArray(bucket) ? bucket : {};
 	return status.rows.map(model => {

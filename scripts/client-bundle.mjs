@@ -21,6 +21,13 @@ export const CLIENT_BUNDLE_MODULES = [
   'src/client.js'
 ];
 
+function clientFactory(parts) {
+  // 数据解析模块也可独立导入。只内联已排在首位的 media-config 的同名具名导入。
+  const source = parts.map(part => part.replace(/^export /gm, '')
+    .replace(/^import \{ \w+(?:, \w+)* \} from '\.\/media-config\.mjs';$/gm, '')).join('\n');
+  return `window.__ModuleLoader__.load({id:'dsh-volcengine-provider',factory:(require)=>{\n'use strict';\n${source}\nreturn {name,inject,apply};\n}});\n`;
+}
+
 /**
  * 生成 Client bundle 源码。
  * @param {(name: string) => Promise<string>} read 以仓库相对路径读取源码
@@ -28,8 +35,8 @@ export const CLIENT_BUNDLE_MODULES = [
  */
 export async function buildClientBundle(read) {
   const parts = [];
-  for (const name of CLIENT_BUNDLE_MODULES) parts.push((await read(name)).replace(/^export /gm, ''));
-  return `window.__ModuleLoader__.load({id:'dsh-volcengine-provider',factory:(require)=>{\n'use strict';\n${parts.join('\n')}\nreturn {name,inject,apply};\n}});\n`;
+  for (const name of CLIENT_BUNDLE_MODULES) parts.push(await read(name));
+  return clientFactory(parts);
 }
 
 /** 以文件系统读取器构造 bundle（构建脚本与测试共用）。 */
@@ -39,8 +46,7 @@ export async function buildClientBundleFromDisk(root) {
 
 /** 同步版本，供测试的同步装载路径使用（同一份模块顺序）。 */
 export function buildClientBundleSync(read) {
-  return `window.__ModuleLoader__.load({id:'dsh-volcengine-provider',factory:(require)=>{\n'use strict';\n${CLIENT_BUNDLE_MODULES
-    .map(name => read(name).replace(/^export /gm, '')).join('\n')}\nreturn {name,inject,apply};\n}});\n`;
+  return clientFactory(CLIENT_BUNDLE_MODULES.map(name => read(name)));
 }
 
 /** 以同步文件系统读取器构造 bundle。 */

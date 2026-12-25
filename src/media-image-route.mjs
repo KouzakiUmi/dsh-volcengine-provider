@@ -1,10 +1,8 @@
 // 原始图片文件附件的受控回源：GET /plugins/dsh-volcengine-provider/image/file?…
 // 引用由工具结果公开给当前会话；路由只接受回环来源与同源/宿主 Origin。
-import { MAX_IMAGE_RESULT_BYTES } from './media.mjs';
+import { imageFileReference } from './media-config.mjs';
 
 export const IMAGE_FILE_PATH = '/plugins/dsh-volcengine-provider/image/file';
-const ATTACHMENT_ID = /^sha256:[a-f0-9]{64}$/u;
-const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
 function fail(response, status, error) {
   response.statusCode = status;
@@ -57,16 +55,11 @@ export function hostRejection(connection, headers) {
 function readReference(url) {
   const keys = ['attachmentId', 'name', 'bytes', 'mediaType'];
   if (keys.some(key => url.searchParams.getAll(key).length !== 1)) return undefined;
-  const attachmentId = url.searchParams.get('attachmentId');
-  const bytes = Number(url.searchParams.get('bytes'));
   const mediaType = url.searchParams.get('mediaType');
-  const name = String(url.searchParams.get('name') ?? '').slice(0, 200);
-  if (!ATTACHMENT_ID.test(attachmentId) || !IMAGE_TYPES.has(mediaType)) return undefined;
-  if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes > MAX_IMAGE_RESULT_BYTES) return undefined;
-  // 只接受不含分隔符与父级引用的 leaf 文件名：与宿主 fileLeafName 同口径，
-  // 纵深防御——不把路径穿越的机会留给下游附件服务实现。
-  if (!name || /[\x00-\x1f\x7f/\\]/u.test(name) || name === '.' || name === '..') return undefined;
-  return { ref: { attachmentId, name, bytes }, mediaType };
+  const ref = imageFileReference({
+    attachmentId: url.searchParams.get('attachmentId'), name: url.searchParams.get('name'), bytes: url.searchParams.get('bytes')
+  }, mediaType);
+  return ref ? { ref, mediaType } : undefined;
 }
 
 function safeName(name) {
@@ -80,29 +73,15 @@ function safeName(name) {
  */
 function awaitBackpressure(response, signal) {
   return new Promise(resolve => {
+    if (signal.aborted) return resolve();
     const finish = () => {
-      response.off('drain', onDrain);
-      response.off('close', onStop);
-      response.off('error', onStop);
-      signal.removeEventListener('abort', onStop);
+      response.off('drain', finish);
+      signal.removeEventListener('abort', finish);
       resolve();
     };
-    const onDrain = () => finish();
-    const onStop = () => finish();
-    response.once('drain', onDrain);
-    response.once('close', onStop);
-    response.once('error', onStop);
-    signal.addEventListener('abort', onStop);
+    response.once('drain', finish);
+    signal.addEventListener('abort', finish);
   });
-}
-
-async function drained(response) {
-  if (response.writableEnded || response.destroyed) return;
-  await new Promise((resolve, reject) => {
-    response.once('finish', resolve);
-    response.once('close', resolve);
-    response.once('error', reject);
-  }).catch(() => {});
 }
 
 export function registerImageFileRoute(webCtx, options) {
@@ -122,10 +101,16 @@ export function registerImageFileRoute(webCtx, options) {
       if (!parsed) return fail(response, 400, '图片附件参数不合法');
       const attachments = options.resolveAttachments();
       if (!attachments || typeof attachments.readFileStream !== 'function') return fail(response, 503, '附件服务不可用');
+      if (response.destroyed || response.writableEnded) return;
       const controller = new AbortController();
+      const { signal } = controller;
+      const stop = () => controller.abort();
+      response.once('close', stop);
+      response.once('error', stop);
       active.add(controller);
       try {
-        const stream = await attachments.readFileStream(parsed.ref, controller.signal);
+        const stream = await attachments.readFileStream(parsed.ref, signal);
+        signal.throwIfAborted();
         response.statusCode = 200;
         response.setHeader('content-type', parsed.mediaType);
         response.setHeader('content-length', String(parsed.ref.bytes));
@@ -135,18 +120,22 @@ export function registerImageFileRoute(webCtx, options) {
         response.setHeader('content-disposition', `${disposition}; filename="${safeName(parsed.ref.name)}"`);
         let total = 0;
         for await (const chunk of stream) {
-          if (disposed || controller.signal.aborted) break;
+          signal.throwIfAborted();
           total += chunk.byteLength;
           if (total > parsed.ref.bytes) throw new Error('图片附件超出声明长度');
-          if (!response.write(chunk)) await awaitBackpressure(response, controller.signal);
+          if (!response.write(chunk)) await awaitBackpressure(response, signal);
+          signal.throwIfAborted();
         }
-        if (total !== parsed.ref.bytes && !controller.signal.aborted) throw new Error('图片附件长度不一致');
+        signal.throwIfAborted();
+        if (total !== parsed.ref.bytes) throw new Error('图片附件长度不一致');
         response.end();
-        await drained(response);
       } catch {
-        if (!response.headersSent) fail(response, 500, '附件读取失败');
+        if (response.destroyed || response.writableEnded) return;
+        if (!signal.aborted && !response.headersSent) fail(response, 500, '附件读取失败');
         else response.destroy();
       } finally {
+        response.off('close', stop);
+        response.off('error', stop);
         active.delete(controller);
         controller.abort();
       }

@@ -113,6 +113,21 @@ test('授权码只进 Phase 2 的 argv，不进入公开状态', async t => {
   await f.phase2();
 });
 
+test('接受授权码后立即退出等待状态，重复提交不能覆盖第一次输入', async t => {
+  const f = await fixture(t);
+  const { jobId } = await f.start();
+  await f.phase1();
+  const accepted = f.oauth.submitCode(jobId, code);
+  assert.equal(accepted.state, 'verifying');
+  assert.equal(accepted.url, null);
+  assert.throws(() => f.oauth.submitCode(jobId, 'duplicate-input'), /没有等待授权码/);
+  await tick();
+  assert.equal(f.launches[1].args[4], code);
+  assert.throws(() => f.oauth.submitCode(jobId, 'duplicate-input'), /没有等待授权码/);
+  await f.phase2();
+  assert.equal(f.oauth.status().state, 'success');
+});
+
 test('完整两段式成功后才绑定账号并核验身份', async t => {
   let verified = false;
   const f = await fixture(t, async (id, rev) => { assert.equal(id, 'a'); assert.equal(rev, 'rev'); verified = true; });
@@ -196,6 +211,44 @@ test('取消后迟到的 CLI 成功不会绑定账号', async t => {
   f.launches[0].child.emit('close', 0);
   await tick();
   assert.equal(verified, false);
+});
+
+test('交换授权码时取消，已启动的第二阶段即使迟到成功也不核验身份', async t => {
+  let verified = false;
+  const f = await fixture(t, async () => { verified = true; });
+  const { jobId } = await f.start();
+  await f.phase1();
+  await f.submit(jobId);
+  assert.equal(f.launches.length, 2);
+  assert.equal(f.oauth.cancel(jobId).state, 'cancelled');
+  assert.equal(f.launches[1].child.killed, true);
+  await f.phase2();
+  assert.equal(verified, false);
+  assert.equal(f.oauth.status().state, 'cancelled');
+  assert.equal(f.oauth.status().url, null);
+});
+
+test('已开始原子保存后卸载或取消都不能覆盖实际保存失败', async t => {
+  let verifying, cancelling;
+  const f = await fixture(t, async (_id, _rev, _signal, _home, commit) => {
+    verifying = f.oauth.status();
+    commit();
+    f.oauth.dispose();
+    cancelling = f.oauth.cancel(jobId);
+    throw new Error('fixture-storage-error');
+  });
+  const { jobId } = await f.start();
+  await f.phase1();
+  await f.submit(jobId);
+  await f.phase2();
+  const result = f.oauth.status();
+  assert.doesNotMatch(verifying.message, /双订阅|两套/);
+  assert.equal(cancelling.committing, true);
+  assert.equal(result.state, 'error');
+  assert.equal(result.errorKind, 'binding-save-unconfirmed');
+  assert.equal(result.committing, undefined);
+  assert.match(result.message, /保存.*刷新/);
+  assert.doesNotMatch(result.message, /核验失败|fixture-storage-error|已取消/);
 });
 
 test('身份核验失败不能宣称登录成功', async t => {

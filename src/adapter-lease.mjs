@@ -50,26 +50,36 @@ function streamRelease(held, finalizers, token) {
 export function leasedStream(createStream, lease, release, finalizers) {
   const held = release ?? lease.retain();
   const token = {};
-  let started = false;
   const finish = streamRelease(held, finalizers, token);
-  const iterator = (async function* () {
-    started = true;
+  // 不能再套一层 yield*：异步生成器会把 return/throw 排在未完成的 next 之后，
+  // 导致内层无法及时收到取消信号。保持首次 next 时才创建上游流。
+  let inner, closed = false;
+  async function forward(method, value) {
     try {
-      if (lease.closed) throw new Error('模型适配器已卸载');
-      yield* createStream();
+      if (closed || (!inner && method !== 'next')) {
+        closed = true;
+        if (method === 'throw') throw value;
+        return { done: true, value: method === 'return' ? value : undefined };
+      }
+      if (!inner) {
+        if (lease.closed) throw new Error('模型适配器已卸载');
+        inner = createStream()[Symbol.asyncIterator]();
+      }
+      const result = await inner[method](value);
+      if (result.done) closed = true;
+      return result;
+    } catch (error) {
+      closed = true;
+      throw error;
     } finally {
-      await finish();
+      if (closed) await finish();
     }
-  })();
-  const originalReturn = iterator.return.bind(iterator);
-  const originalThrow = iterator.throw.bind(iterator);
-  iterator.return = async value => {
-    if (!started) await finish();
-    return originalReturn(value);
-  };
-  iterator.throw = async error => {
-    if (!started) await finish();
-    return originalThrow(error);
+  }
+  const iterator = {
+    [Symbol.asyncIterator]() { return this; },
+    next: value => forward('next', value),
+    return: value => forward('return', value),
+    throw: error => forward('throw', error)
   };
   finalizers?.register(iterator, finish, token);
   return iterator;

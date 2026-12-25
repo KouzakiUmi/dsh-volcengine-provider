@@ -26,16 +26,16 @@ const spec=new Map([
   ['豆包 Seed 2.1 Lite',[['off','low','medium','high'],'high','enabled',true]],
   ['豆包 Seed 2.0 Mini',[['off','low','medium','high'],'medium','enabled',true]],
   ['Kimi K3.1 Pro',[['low','high','max'],'max','enabled',false]],
-  ['Kimi K3',[['low','high','max'],null,'enabled',false]],
   ['Kimi K2.8 Preview',[['low','high','max'],null,'enabled',null]],
   ['Kimi K2.7 Code',[[],null,'server-default',null]],
   ['GLM 5.3',[['low','high','max'],null,'enabled',false]],
+  ['GLM 5.4',[['low','high','max'],null,'enabled',false]],
   ['GLM 5.3 Flash',[['low','high','max'],'max','enabled',false]],
   ['DeepSeek V4.1 Flash',[['off','low','high','max'],'high','adaptive',true]],
   ['DeepSeek V4.1 Flash Economy',[['off','low','high','max'],'high','adaptive',true]],
   ['DeepSeek V4 Pro',[['off','low','high','max'],'high','enabled',true]],
   ['DeepSeek V4 Flash',[['off','low','high','max'],'high','enabled',true]],
-  ['MiniMax M3',[['low','medium','high'],'medium','enabled',null]]
+  ['MiniMax M4',[['low','medium','high','xhigh','max'],null,'enabled',false]]
 ]);
 const home=await mkdtemp(join(tmpdir(),'ark-thinking-matrix-')),ctx=new Context(),forks=[];
 const messages=[{role:'user',content:[{type:'text',text:'offline fixture'}]}];
@@ -56,7 +56,9 @@ try{
   for(let i=0;i<100&&!ctx.get('volcengineProvider');i++)await new Promise(r=>setTimeout(r,20));
   const service=ctx.get('volcengineProvider');assert.ok(service);let view=await service.invoke({op:'read'});
   for(const plan of ['agent-plan','coding-plan']){
-    const provider=ROUTES[plan],rows=getModelRows(seed,'default',plan);assert.equal(rows.length,16);
+    const provider=ROUTES[plan],rows=getModelRows(seed,'default',plan);
+    const names=[...spec.keys()].filter(name=>plan==='agent-plan'||name!=='MiniMax M4');
+    assert.deepEqual(rows.map(row=>row.name).sort(),names.sort(),plan);
     for(const row of rows){
       const expected=spec.get(row.name);assert.ok(expected,row.name);const [levels,defaultEffort,mode,canDisable]=expected;
       const info=await ctx.llm.resolveModelInfo(provider,row.id);

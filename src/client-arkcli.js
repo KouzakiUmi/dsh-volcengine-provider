@@ -50,10 +50,10 @@ function useArkCliSetup(client, visible) {
   };
 }
 
-function ArkCliSetup({ setup, disabled }) {
+function ArkCliSetup({ setup, disabled, canLogin }) {
   const { view, pending, recheck, install, cancel } = setup;
   if (view.state === 'ready') return view.source === 'managed'
-    ? h('p', { style: style.muted, role: 'status' }, `ArkCli ${view.version} 已安装，可开始网页登录。`) : null;
+    ? h('p', { style: style.muted, role: 'status' }, `ArkCli ${view.version} 已安装${canLogin ? '，可开始网页登录' : ''}。`) : null;
   if (view.state === 'checking') return h('p', { style: style.muted, role: 'status' }, '正在检测 ArkCli…');
   const canInstall = ['missing', 'failed'].includes(view.state) || (view.state === 'update-required' && view.canInstall === true && Boolean(view.version));
   const installing = view.state === 'installing';

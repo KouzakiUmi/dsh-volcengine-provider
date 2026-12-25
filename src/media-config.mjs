@@ -9,6 +9,24 @@ export const SUPPORTED_IMAGE_MODELS = IMAGE_MODEL_OPTIONS.map(option => option.i
 export const DEFAULT_IMAGE_MODEL = SUPPORTED_IMAGE_MODELS[0];
 export const MEDIA_TOOL_KEYS = ['imageTool'];
 
+export const MAX_IMAGE_RESULT_BYTES = 48 * 1024 * 1024;
+const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+
+export function isMediaImageType(type) {
+  return IMAGE_TYPES.has(type);
+}
+
+// 卡片选原图和 Host 读取文件必须接受同一份引用。路由另行检查准入和参数唯一性。
+export function imageFileReference(ref, mediaType) {
+  if (!isMediaImageType(mediaType) || typeof ref?.attachmentId !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(ref.attachmentId)) return undefined;
+  const bytes = typeof ref.bytes === 'string' ? Number(ref.bytes) : ref.bytes;
+  if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes > MAX_IMAGE_RESULT_BYTES) return undefined;
+  // 只把叶文件名交给附件服务，保留回源路由的 200 字符上限。
+  const name = typeof ref.name === 'string' ? ref.name.slice(0, 200) : '';
+  if (!name || /[\x00-\x1f\x7f/\\]/u.test(name) || name === '.' || name === '..') return undefined;
+  return { attachmentId: ref.attachmentId, name, bytes };
+}
+
 export function defaultMediaState() {
   return { riskAcknowledged: false, imageTool: false, imageModel: DEFAULT_IMAGE_MODEL };
 }

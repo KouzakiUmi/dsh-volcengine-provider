@@ -87,13 +87,16 @@ export class QuotaSnapshotStore {
   /** 等待所有已排队的落盘任务结束（测试与卸载收尾用）。 */
   whenIdle() { return this.queue; }
 
-  /** 串行原子写入；写失败只丢快照，不影响内存结果。 */
+  /** 合并尚未开始的写入。保留入队时的条目，卸载清内存不应清空待写快照。 */
   save() {
     const path = this.path;
     if (!path || this.closed) return;
+    const queued = Boolean(this.pending);
+    this.pending = new Map(this.entries);
+    if (queued) return;
     this.queue = this.queue.then(async () => {
-      const entries = {};
-      for (const [key, entry] of this.entries) entries[key] = { fingerprint: entry.fingerprint, at: entry.at, value: entry.value };
+      const entries = Object.fromEntries(this.pending);
+      this.pending = null;
       const temp = `${path}.${process.pid}.${randomUUID()}.tmp`;
       try {
         await mkdir(dirname(path), { recursive: true });

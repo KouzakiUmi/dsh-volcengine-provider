@@ -22,11 +22,13 @@ Phase 2 —— 粘贴授权码完成登录：
 arkcli auth login --no-browser --code <授权码> --credential-store encrypted-file
 ```
 
-官方 CLI 用授权码完成 PKCE 交换并把凭据落盘到隔离账号目录。插件不处理 OAuth token 端点、不读取网页或授权码内容：授权码只在内存中作为 CLI 子进程 argv 传入，不落盘、不进 UI 状态、不进日志。
+跨设备的是官方 SSO 页面。设置页发起登录、展示链接及提交授权码要求本机回环、同源 HTTPS 或受信任的 DSH 桌面桥。网页地址与页面基地址须同源，HTTP 只允许 `localhost`、`127.0.0.1` 和 `[::1]`；桌面桥要求两者均为 `dsh-app://app`、协议版本为 1 且 `ownsHost` 为真。自定义 `fetch` 或 `rpc` 传输不放行。客户端在发出 `submitLoginCode` 请求前再次检查连接。
 
-安全边界改写为只放行官方 CLI 输出的白名单官方链接 + 两段式流程；不再限定「仅已核验的 Windows ArkCli 1.0.37」，也不再写「不回退 cross-device 授权码流程」。插件不打包 Windows 原生桥二进制、不依赖 `playwright-core`。目标 CLI 需支持 `auth login volc-sso --no-browser` 两段式；已用本机 ArkCli 1.0.37 实测 Phase 1 URL 输出、session 落盘接力与 Phase 2 的 pending session 解析（假授权码进入内容校验，错误分支以退出码 0 返回 `{"ok":false}`，插件按输出判定失败）。真实授权码完成登录的端到端验收仍未执行，不得表述为已通过完整真实登录。
+设置页提交时取当前任务密码框的值，组件状态只记录是否有输入。Host 仅在任务 ID 匹配且状态为 `waiting` 时接受提交，格式校验通过后立即转入 `verifying`，不再接受重复提交。授权码通过子进程 argv 交给官方 CLI，不写入插件状态、磁盘或日志。CLI 负责 PKCE 交换和凭据落盘，插件不处理 OAuth token 端点，也不读取官方网页。
 
-若 CLI 要求选择消费场景、签协议或配置 Key，插件会失败而不是替用户签署或创建/轮转 Key。缺少 CLI 或 CLI 不支持两段式时明确失败，不降级到旧的浏览器启动链。
+ArkCli 1.0.37 的第二阶段实测使用假授权码，确认 CLI 能读回待授权会话并进入内容校验。错误分支即使退出码为 0 也可能返回 `{"ok":false}`，插件仍判定为失败。该测试没有使用真实授权码完成登录。
+
+若 CLI 要求选择消费场景、签协议或配置 Key，插件会失败而不是替用户签署或创建/轮转 Key。缺少 CLI 或 CLI 不支持两段式时明确失败，不降级到旧的浏览器启动链。插件不打包 Windows 原生浏览器桥，也不依赖 `playwright-core`。
 
 ### 账号隔离
 
@@ -46,6 +48,8 @@ arkcli auth status --format json
 `1.0.37` 随包官方 `arkcli-auth-whoami.md` 明确身份为扁平字段：`name`、`user_id`、`account_id`。插件仅保存这三个字段的白名单摘要（内部为 name/userId/accountId），不持久化完整 CLI 响应；`user_id` 是 IAM 用户 ID，不能与账号 ID 混同。显示时官方名称优先，本地备注独立。旧绑定缺少摘要时尝试只读查询，查询失败不阻止编辑设置。
 
 每次登录使用新的 `accounts/<id>/sessions/<homeId>`；成功核验后原子保存绑定，旧版无 homeId 的绑定继续使用 `accounts/<id>`。已经准备的模型调用保留其原绑定对应的目录，重登不修改该目录。
+
+`verifying` 从授权码交换开始，并不表示身份已保存。排队和写临时文件期间仍接受取消；开始原子替换前，Host 同步设置 `committing: true`，停止登录超时计时，并不再接受取消。此后即使进度查询失败或较早的回包迟到，也要等待实际保存结果。用户操作见[登录状态](usage.md#登录状态)。
 
 推理时通过下列接口在 Host 进程内临时读取指定 profile 的默认 Key，直接交给 Core 适配器，不写进插件元数据、不进 UI 状态、不输出日志：
 
@@ -108,4 +112,4 @@ arkcli api usage.get_coding_plan_usage --params '{}' --profile <profile> --forma
 - [套餐额度与 daily 限制](https://github.com/volcengine/ark-cli/blob/main/skills/arkcli-usage/references/arkcli-usage-plan.md)
 - [Profile 管理与副作用](https://github.com/volcengine/ark-cli/blob/main/skills/arkcli-profile/SKILL.md)
 
-源码链接指向上游主干；两段式登录契约以上游官方资料为准，未在本机做真机验收，`ArkCli 1.0.37` 的随包资料仅作历史证据。
+源码链接指向上游主干，可能与已核验的 CLI 版本不同。真实 CLI 的分阶段核验范围见[验证记录](validation.md)，不等同于真实授权码端到端验收。

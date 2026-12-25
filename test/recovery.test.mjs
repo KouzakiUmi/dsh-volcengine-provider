@@ -259,7 +259,7 @@ test('dispose 会清空额度缓存与推理 Key 缓存', async () => {
 	assert.equal(apiKeyCalls.length, 1);
 
 	controller.dispose();
-	assert.equal(controller.cache.size, 0, '额度缓存应被清空');
+	assert.equal(controller.quotaSnapshots.entries.size, 0, '额度缓存应被清空');
 	if (controller.inferenceCache) {
 		assert.equal(controller.inferenceCache.size, 0, '推理 Key 缓存应被清空');
 	}
