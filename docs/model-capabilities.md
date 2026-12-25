@@ -1,6 +1,6 @@
-# 固化模型参数与来源
+# 模型能力参数与来源
 
-核验日期：2026-12-09（2026-10-27 首次核验，2026-10-28 复核模态边界与来源冲突，2026-11-03 按官方 Pi 接入与套餐概览刷新参数量并探针核对控制台路由；本次按真实 Plan 清单新增 MiniMax M4、移除已退役的 Kimi K3，并为 Coding Plan 增加声明式前缀兜底）。此表是插件采用的配置快照，不是推理边界实测。模型清单仍从所选账号的 ArkCli Plan 查询；上下文、输出和当前传输可表达的输入模态从本文件列明的一手资料固化，不在拉取清单时逐模型查询详情。
+快照核验日期：2026-12-09（2026-10-27 首次核验，2026-10-28 复核模态边界与来源冲突，2026-11-03 按官方 Pi 接入与套餐概览刷新参数量并探针核对控制台路由；2026-12-09 按真实 Plan 清单新增 MiniMax M4、移除已退役的 Kimi K3，并为 Coding Plan 增加声明式前缀兜底；2026-12-25 增补清单实测字段直接进入目录的规则）。此表是插件采用的配置快照，不是推理边界实测。模型清单仍从所选账号的 ArkCli Plan 查询；清单行内的 `context_window`、`max_completion_tokens`、`input_modalities`（过滤到当前传输支持的 text/image）会直接进入目录并随缓存保存，新模型无需逐版本补快照即可获得容量与图片输入能力。快照补足清单没有的思考档位、默认档位、常驻控制与输出上限；已固化模型在清单给出容量或输入模态时也以清单为准。
 
 ## 来源优先级
 
@@ -41,13 +41,13 @@
 - 该条目仍是调度策略：目标模型由控制台选择（含 Auto 模式），能力随目标模型变化。容量沿用官方插件的配置值 256000/32000，并标记“能力未核实”——它是保守声明，不是目标模型的真实上限，也不代表所有目标都支持这个长度。
 - 旧缓存与目录归一前保存在 `auto` 名下的逐模型设置按只读方式继续生效；新写入使用 `ark-code-latest`，不改写用户状态文件。
 - 目录同时返回 `auto` 与 `ark-code-latest` 时按首次出现合并为一条；同一个原始名字重复出现仍判为坏目录。
-- 真正未知的未来版本仍走 32K/8K 保守回退，不按日期或名称猜测版本。
+- 未命中快照的未来版本仍不按日期或名称猜测；但清单给出的容量与输入模态会直接采用，只有缺失或非法的字段才走 32K/8K/text 保守回退。未手工声明的思考档位提供通用 `off/low/medium/high/max`（不强制默认档位）；清单明确 `enabled_thinking: false` 时不提供档位。通用档位不代表服务端逐档核验通过。
 
 模型退役以真实拉取清单为准：`minimax-m3` 与 `kimi-k3` 均已不在 2026-12-09 的两套餐清单中，快照与倍率表相应移除（官方概览仍把 `kimi-k3` 标为"即将下线"，清单已先行剔除）；`kimi-k2.7-code` 仍在清单中，继续保留。旧缓存中的退役行按首次拉取时的固化值继续展示直到下次拉取，但不再挂倍率徽标。
 
 ### 声明式前缀兜底（Coding Plan 的 MiniMax M4）
 
-Coding Plan 未来会上架 M4，但精确版本后缀未定。快照允许条目显式声明 `idPrefixes`：只匹配「前缀本身」或「前缀-」开头的名字（如 `minimax-m4-261215`），相邻名字（`minimax-m40`、`minimax-m4.1`）不继承能力，仍走 32K/8K 保守回退。这不是按日期猜版本的通用规则：未声明前缀的未知型号一律保守处理。
+Coding Plan 未来会上架 M4，但精确版本后缀未定。快照允许条目显式声明 `idPrefixes`：只匹配「前缀本身」或「前缀-」开头的名字（如 `minimax-m4-261215`），相邻名字（`minimax-m40`、`minimax-m4.1`）不继承手工思考协议。前缀只用于提供思考档位与倍率等快照信息；清单给出的容量与输入模态始终优先，缺失字段才回退快照或 32K/8K。这不是按日期猜思考协议的通用规则：未声明前缀且没有手工条目的模型使用通用五档兜底。
 
 - Agent Plan 的 M4 条目在 `models` 中（上游已返回），同时声明别名 `minimax-m4-261201` 与前缀 `minimax-m4`。
 - Coding Plan 的 M4 条目放在独立的 `prefixModels` 兜底表：参数按 Agent Plan 注册值与 MiniMax 官方目录预先固化，**不进入本地回退清单**，只在上游真实返回匹配名字时命中；上架后应以真实清单注册值复核。`prefixModels` 与 `idPrefixes` 都是本地匹配元数据，进入 Core 前剥离。
@@ -134,10 +134,12 @@ Plan 使用 `anthropic-messages`，原生档位字段为 `output_config.effort`�
 | GLM 5.4 | low/high/max（按 GLM-5.2 及以上 reasoning_effort 声明与 5.3 系列档位推导；5.4 专页与火山深度表未单列） | 服务端默认 | 不提供；关闭入口未获声明 | enabled + effort |
 | MiniMax M4 | low/medium/high/xhigh/max（MiniMax 官方目录 effort_options；forced_on 常驻思考） | 服务端默认（厂商 default_effort=default，火山未单列） | 不提供；forced_on 常驻思考 | enabled + effort |
 | Auto / ark-code-latest | 动态目标，无固定统一档位 | 服务端默认 | 不提供统一保证 | server-default |
+| 未手工声明的未来模型 | 通用兜底 `off/low/medium/high/max`；清单 `enabled_thinking: false` 时不提供档位 | 服务端默认（`null`，不强制默认档位） | 通用兜底提供 off 入口，不保证服务端支持 | enabled + effort |
 
 该列前半为项目实际开放的思考强度，括号内为官方折叠规则。官方折叠描述服务端如何处理收到的值，不增加本地开放的档位；逐档位的 wire 取值见[本地实际开放档位](<model-thinking-audit.md#本地实际开放档位与-wire-取值>)。
 
 - 模型级请求载荷适配将 Core 档位选择与最终 `thinking.type` 分开：V4.1 两款采用专页要求的 adaptive，其余已知可调模型采用 enabled；二者均使用 `output_config.effort`，不附带 Claude 预算/显示字段。关闭请求使用 disabled；未指定且官方默认未列时不补 effort。server-default 不注入思考控制。
+- 快照是思考协议的人工核验来源，清单只有 `enabled_thinking` 布尔值，无法判断可调档位；因此已命中快照的模型保留快照档位，未命中的模型使用通用五档，具体可用档位仍以服务端为准。
 - [官方插件 0.8.4 transport](https://unpkg.com/dsh-volcengine-plugin@0.8.4/transport.js)通用地把 adaptive 改为 enabled，与 [V4.1 专页](https://ark.volcengine.com/region:cn-beijing/docs/deepseek-v4-1-flash.md#reasoning-effort)“adaptive 才使 effort 生效”冲突；项目采用模型专页优先，不统一改写 V4.1。
 - 兼容别名不增加独立强度；官方折叠规则描述服务端对传入值的处理，不是项目开放的档位集合。具体折叠与本地开放档位的对应按[逐模型规则](<model-thinking-audit.md#兼容别名折叠>)与[本地实际开放档位](<model-thinking-audit.md#本地实际开放档位与-wire-取值>)处理。
 - 旧用户显式预算覆盖保留为兼容模式，与模型原生 effort 分开；Core 的 minimal=1024 预算仍开启思考，不等价于 Doubao 官方折叠里的 minimal 不思考。`reasoningEfforts:false` 仅表示不提供可调档，不表示模型无思考或强制关闭。
@@ -145,6 +147,8 @@ Plan 使用 `anthropic-messages`，原生档位字段为 `output_config.effort`�
 ## 缓存与用户覆盖
 
 - 旧目录中的通用 32768/8192 回退会在读取时与最新固化配置合并，更新内存中的能力默认值；不改写生产状态文件，不改变账号绑定、模型请求 ID 或启用状态。
+- 新拉取的目录把清单实测结果保存在条目内的 `observedCapabilities`（`contextWindow`、`maxTokens`、`input`）。读取缓存时重新叠加到最新快照之上：容量与输入模态以清单为准，思考档位、默认档位和常驻控制以快照为准。该元数据进入 Core 前剥离。
+- 清单字段逐项校验：只接受正安全整数与 Core 支持的模态，音频/视频不进入当前传输的能力声明；输出上限高于上下文时收敛到上下文。若清单同时给出更大的输出上限，已固化模型用于展示的输出滑杆上限也会同步抬高。控制台路由 `ark-code-latest` 是动态调度，忽略原始行的固定能力字段并保留保守声明。
 - 旧目录把控制台路由记在 `auto` 名下时，读取阶段归一为 `ark-code-latest` 后仍走同一条固化配置；重名条目按首次出现去重，避免同一路由进入 Core 两次。
 - `modelSettings` 仍是用户显式覆盖，优先于快照，恢复默认才清除覆盖。若目录更新移除了已保存的默认思考档位，原值保留，调用暂不强制失效档位；设置页提供提示和重新选择入口。显式自定义映射仍可定义自己的有效档位。
 - 目录归一前可能把设置保存在 `auto` 名下；读取控制台路由时继续采用该设置，新保存写入 `ark-code-latest`，不改写旧键。
@@ -154,4 +158,4 @@ Plan 使用 `anthropic-messages`，原生档位字段为 `output_config.effort`�
 
 ## 维护与验收
 
-更新时同时检查当前 Plan `model_id` / `output_name` 映射、对应套餐资料、冲突表和回归样本。`test/catalog-snapshot.test.mjs` 覆盖当前清单、整数值、显式别名、不同版本拒绝猜测、`auto`→`ark-code-latest` 归一、旧缓存与旧设置键升级、覆盖优先级和 Core 参数传播。测试只验证本地声明，不代替真实服务端边界测量；控制台路由的可用请求 ID 以真实调用探针为准，见[验证记录](validation.md)。
+更新时同时检查当前 Plan `model_id` / `output_name` 映射、对应套餐资料、冲突表和回归样本。`test/catalog-snapshot.test.mjs` 覆盖当前清单、整数值、显式别名、不同版本拒绝猜测、`auto`→`ark-code-latest` 归一、旧缓存与旧设置键升级、覆盖优先级和 Core 参数传播；`test/catalog-upstream-capabilities.test.mjs` 覆盖清单容量/图片模态进入新模型与 Core、快照协议保留、上限收敛、通用思考档位、显式 `enabled_thinking: false` 和坏字段回退。测试只验证本地声明，不代替真实服务端边界测量；控制台路由的可用请求 ID 以真实调用探针为准，见[验证记录](validation.md)。

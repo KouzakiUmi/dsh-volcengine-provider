@@ -138,7 +138,7 @@ test('套餐启用状态与所选账号互相独立', () => {
 
 // ── 有效值解析 ──────────────────────────────────────────────────────────────────
 
-test('未知模型保持保守能力：没有思考档位也没有默认 low', () => {
+test('旧缓存明确无思考档位时不补通用档位，也不默认 low', () => {
 	const state = stateWith();
 	state.catalogs = { 'default:agent-plan': { models: [{ id: 'totally-unknown', capabilityUnverified: true, contextWindow: 32768, maxTokens: 8192, input: ['text'], reasoningEfforts: false }] } };
 	const row = getModelRows(state, 'default', 'agent-plan')[0];

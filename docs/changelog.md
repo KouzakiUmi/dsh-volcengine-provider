@@ -2,6 +2,12 @@
 
 [返回主页](../README.md)
 
+## [未发布]
+
+- 模型目录优先采用官方清单的 `context_window`、`max_completion_tokens` 与 `input_modalities`（只保留当前传输支持的 text/image），并将实测字段随目录保存为 `observedCapabilities`；新模型无需逐版本补能力快照即可获得容量与图片输入能力。
+- 已固化模型的清单容量与模态覆盖旧快照，思考协议保持原快照；未命中快照且清单未声明 `enabled_thinking: false` 的模型提供通用 `off/low/medium/high/max` 档位，默认继承服务端、不强制档位。`ark-code-latest` 与缺失/非法字段保持保守回退；通用档位不代表服务端逐档支持已实测。
+- 回归：语法检查、构建、Node 520 项与 Python 10 项全部通过。未在真实 DSH 会话中调用清单刚发现的新模型。
+
 ## [0.2.32] — 2026-12-25
 
 - DSH 宿主兼容性只声明最低版本，不再设置宿主硬上限；保留已知 npm 预发布元组与独立依赖的 ABI 约束。已验证 DSH 0.4.0-alpha.1 宿主准入及模块导入；不代表全部未来宿主 API 均已实测。

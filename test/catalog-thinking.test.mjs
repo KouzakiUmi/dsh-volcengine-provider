@@ -4,7 +4,7 @@ import { snapshot, getModelRows, profilesFor, normalizeCatalog, usableModels, ef
 import { initialState, ROUTES } from '../src/state.mjs';
 import { captureModelDefaults, getModelDefaults } from '../src/model-defaults.mjs';
 
-const metadata = ['aliases', 'idPrefixes', 'capabilityUnverified', 'defaultReasoning', 'messagesThinkingMode', 'canDisableThinking', 'capabilityStatus', 'capabilityNote'];
+const metadata = ['aliases', 'idPrefixes', 'capabilityUnverified', 'defaultReasoning', 'messagesThinkingMode', 'canDisableThinking', 'capabilityStatus', 'capabilityNote', 'observedCapabilities'];
 const expected = [
   ['ark-code-latest', false, null, 'server-default', null, 'dynamic'],
   ['doubao-seed-evolving', ['off','low','medium','high'], 'high', 'enabled', true, 'documented'],
@@ -72,7 +72,7 @@ for (const plan of ['agent-plan', 'coding-plan']) {
   });
 }
 
-test('dynamic and unknown catalogs remain distinct without guessing a low or off level', () => {
+test('dynamic routes stay conservative while unknown models receive the generic selectable levels', () => {
   const plan = 'agent-plan';
   const catalog = normalizeCatalog(plan, {plan, models: [{model_id:'auto'}, {model_id:'future-model-991231'}]});
   assert.deepEqual(catalog.models.map(model => model.capabilityStatus), ['dynamic','unknown']);
@@ -80,13 +80,14 @@ test('dynamic and unknown catalogs remain distinct without guessing a low or off
   state.catalogs['default:agent-plan'] = catalog;
   for (const row of getModelRows(state, 'default', plan)) {
     assert.equal(row.defaults.defaultReasoning, null);
-    assert.equal(row.defaults.reasoningEfforts, false);
-    assert.equal(row.messagesThinkingMode, 'server-default');
-    assert.equal(row.canDisableThinking, null);
     // 控制台路由采用固化保守容量，真正未知的版本才落到 32K/8K 回退。
     const pinned = row.id === 'ark-code-latest';
     assert.equal(row.defaults.contextWindow, pinned ? 256000 : 32768);
     assert.equal(row.defaults.maxTokens, pinned ? 32000 : 8192);
+    assert.equal(row.messagesThinkingMode, pinned ? 'server-default' : 'enabled');
+    assert.equal(row.canDisableThinking, pinned ? null : true);
+    assert.deepEqual(row.defaults.reasoningEfforts, pinned ? false : {off:null, low:'low', medium:'medium', high:'high', max:'max'});
+    assert.equal(row.effective.forceAdaptiveThinking, !pinned);
   }
   state.catalogs['default:agent-plan'].models[0].reasoningEfforts = {off:null, low:'low'};
   state.catalogs['default:agent-plan'].models[0].defaultReasoning = 'low';
