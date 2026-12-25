@@ -15,7 +15,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { getModelRows } from '../src/catalog.mjs';
+import { getModelRows, normalizeCatalog } from '../src/catalog.mjs';
 import { initialState } from '../src/state.mjs';
 import { buildClientBundleSyncFromDisk } from '../scripts/client-bundle.mjs';
 
@@ -1014,4 +1014,36 @@ test('参数校验错误定位到字段，修正后可保存', async t => {
   assert.ok(call, '修正后应发起 saveModelSettings');
   assert.equal(call.settings.temperature, 0.4);
   assert.equal(call.settings.contextWindow, 131072);
+});
+
+
+test('observed smaller context limits new output choices while saved invalid value can be repaired', async t => {
+  const backend=new FakeBackend(),state=initialState(),key='default:agent-plan',id='kimi-k3-1-pro-261024';
+  const settingsKey=`${key}:${id}`;
+  state.catalogs[key]=JSON.parse(JSON.stringify(normalizeCatalog('agent-plan',{plan:'agent-plan',models:[{model_id:id,context_window:65536,max_completion_tokens:32768}]})));
+  state.catalogs[key].models[0].maxTokensCeiling=1048576;
+  backend.modelSettings[settingsKey]={maxTokens:131072,temperature:0.2};
+  const read=backend.readShape.bind(backend);
+  backend.readShape=()=>{const result=read(),catalog=result.catalogs.find(row=>row.plan==='agent-plan');state.modelSettings[key]={[id]:backend.modelSettings[settingsKey]};catalog.models=getModelRows(state,'default','agent-plan');catalog.count=1;catalog.enabledCount=1;return result;};
+  const h=createHarness({backend});t.after(()=>h.dispose());await h.flush();
+  await h.clicks(h.byLabel('button',`模型参数 ${id}`));
+  const stops=()=>h.find(h.tree,n=>n.props?.role==='slider'&&n.props?.['aria-label']==='最大输出 token maxTokens')[0].props['data-stops'].split(',').map(Number);
+  assert.deepEqual(stops(),[32768,65536,131072]); // only the existing invalid override is exceptional
+  await h.slide('最大输出 token maxTokens',65536);
+  assert.deepEqual(stops(),[32768,65536]);
+  await h.clicks(h.find(h.tree,node=>node.type==='button'&&node.props.children==='保存参数')[0]);
+  assert.equal(backend.calls.find(call=>call.op==='saveModelSettings').settings.maxTokens,65536);
+});
+
+
+test('shrinking a context draft restricts ordinary output stops and inherited output can be explicitly saved', async t=>{
+  const h=createHarness();t.after(()=>h.dispose());await h.flush();
+  const id='doubao-seed-2-1-pro-260915';
+  await h.clicks(h.byLabel('button',`模型参数 ${id}`));
+  await h.slide('上下文长度 contextWindow',131072);
+  const stops=()=>h.find(h.tree,n=>n.props?.role==='slider'&&n.props?.['aria-label']==='最大输出 token maxTokens')[0].props['data-stops'].split(',').map(Number);
+  assert.deepEqual(stops(),[32768,65536,131072]);
+  await h.toggle(h.byLabel('input','继承 最大输出 token maxTokens'),false);
+  await h.clicks(h.find(h.tree,n=>n.type==='button'&&n.props.children==='保存参数')[0]);
+  assert.deepEqual(h.backend.calls.find(c=>c.op==='saveModelSettings').settings,{contextWindow:131072,maxTokens:131072});
 });

@@ -1366,7 +1366,16 @@ function ModelSettingsEditor({ model, draft, error, fieldErrors, disabled, onCha
     // 非思考 384K / 思考 128K）。思考映射整体停用（effortsMode 'none'）时才放开到非思考上限。
     let ceiling = key === 'maxTokens' ? (model?.defaults?.maxTokensCeiling ?? inheritedValue) : inheritedValue;
     let reasoningCapped = false;
+    let inheritedSelection = inheritedValue;
     if (key === 'maxTokens') {
+      // A user can shrink the context draft below its catalog default. Only an existing
+      // custom value is retained as an exceptional (recoverable) stop, never ordinary stops.
+      const context = draft?.contextWindow === '' || draft?.contextWindow === undefined
+        ? model?.defaults?.contextWindow : Number(draft.contextWindow);
+      if (Number.isSafeInteger(context) && context > 0) {
+        ceiling = Math.min(ceiling ?? context, context);
+        if (Number.isSafeInteger(inheritedValue)) inheritedSelection = Math.min(inheritedValue, context);
+      }
       const mr = model?.defaults?.maxReasoningTokenLength;
       const thinkingOn = (draft?.effortsMode ?? 'inherit') !== 'none';
       if (thinkingOn && Number.isSafeInteger(mr) && mr > 0 && mr < ceiling) {
@@ -1375,7 +1384,7 @@ function ModelSettingsEditor({ model, draft, error, fieldErrors, disabled, onCha
       }
     }
     const draftValue = Number.parseInt(draft?.[key], 10);
-    const sliderValue = inherited ? inheritedValue : draftValue;
+    const sliderValue = inherited ? inheritedSelection : draftValue;
     const stops = capacityStops(key, ceiling, Number.isFinite(sliderValue) ? sliderValue : undefined);
     return h('div', { style: { display: 'grid', gap: 6 } },
       h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
@@ -1386,12 +1395,12 @@ function ModelSettingsEditor({ model, draft, error, fieldErrors, disabled, onCha
             'aria-label': `继承 ${label}`,
             style: { width: 18, height: 18, margin: 0, flex: '0 0 auto', accentColor: 'var(--dsw-alias-brand-primary, Highlight)' },
             // 取消继承先落到目录默认值，再由用户向顶档拖；不直接跳到理论上限。
-            onChange: (event) => onChange({ [key]: event.target.checked ? '' : String(inheritedValue ?? stops[stops.length - 1] ?? '') })
+            onChange: (event) => onChange({ [key]: event.target.checked ? '' : String(sliderValue ?? stops[stops.length - 1] ?? '') })
           }),
           h('span', { style: { fontSize: 12 } }, '继承目录默认')),
         h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary, #64748b)', fontVariantNumeric: 'tabular-nums' } },
           inherited
-            ? `目录默认 ${formatTokenCount(inheritedValue)}${ceiling && ceiling !== inheritedValue ? ` · 上限 ${formatTokenCount(ceiling)}${reasoningCapped ? '（思考）' : ''}` : ''}`
+            ? `目录默认 ${formatTokenCount(inheritedValue)}${inheritedSelection !== inheritedValue ? ` · 有效 ${formatTokenCount(inheritedSelection)}` : ''}${ceiling && ceiling !== inheritedValue ? ` · 上限 ${formatTokenCount(ceiling)}${reasoningCapped ? '（思考）' : ''}` : ''}`
             : `当前 ${formatTokenCount(sliderValue)}（${Number.isFinite(sliderValue) ? sliderValue : '—'} token）${reasoningCapped ? ` · 思考上限 ${formatTokenCount(ceiling)}` : ''}`)),
       h(CapacitySlider, {
         choices: stops,

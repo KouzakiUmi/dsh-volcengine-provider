@@ -44,7 +44,7 @@ test('normalizeCatalog 在只有 model_id 时回退到 model_id', () => {
 	assert.equal(result.models[0].id, 'only-model-id');
 });
 
-test('normalizeCatalog 对未知模型保持保守能力并标记未核验', () => {
+test('normalizeCatalog 对缺少能力字段的未知模型使用保守容量并标记未核验', () => {
 	const result = normalizeCatalog('agent-plan', {
 		plan: 'agent-plan',
 		models: [{ model_id: 'totally-unknown-model', output_name: 'totally-unknown-model' }]
