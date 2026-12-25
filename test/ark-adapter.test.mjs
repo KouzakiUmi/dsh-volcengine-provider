@@ -140,6 +140,23 @@ test('materialized models preserve exact IDs, null-pin maps and strip metadata',
   assert.equal(await state.delegates[0].config.auth.authContext.fileExists('/credentials'), false);
 });
 
+test('materialized profiles carry the resolved image budget consumed by PiAiAdapter', () => {
+  const { create, config, state } = fixture();
+  create();
+  const profile = state.delegates[0].profile(ROUTE);
+  assert.equal(profile.requestImageBudgetCount, 20);
+  assert.equal(profile.maxRequestImages, 50);
+  assert.equal(profile.imageOffloadCountQuantum, 10);
+  assert.equal(profile.maxImageBytes, profile.requestImageMaxBytes);
+  const allocatedBytes = Math.floor(profile.maxRequestImageBytes / profile.requestImageBudgetCount / 4) * 3;
+  assert.ok(Number.isSafeInteger(allocatedBytes));
+  assert.equal(Math.min(allocatedBytes, profile.maxImageBytes), 786432);
+
+  config.providers[ROUTE].requestImageMaxBytes = 1234;
+  create();
+  assert.equal(state.delegates[1].profile(ROUTE).maxImageBytes, 1234);
+});
+
 test('listModels attaches Core selector badges from the injected rate source', async () => {
   const { create, config } = fixture();
   const seen = [];

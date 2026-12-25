@@ -111,6 +111,9 @@ export function createArkAdapter(deps, config) {
       baseURL: input.baseURL,
       streamIdleTimeoutMs: 300000,
       maxRequestImageBytes: 20971520,
+      requestImageBudgetCount: 20,
+      maxRequestImages: 50,
+      imageOffloadCountQuantum: 10,
       requestImagePixelBudget: 4194304,
       requestImageMaxBytes: 1048576,
       retryPolicy: { mode: 'normal', maxRetries: 5 }
@@ -129,6 +132,10 @@ export function createArkAdapter(deps, config) {
       if (!object(profile.headers)) invalid();
       try { new Headers(profile.headers); } catch { invalid(); }
     }
+    // PiAiAdapter consumes an already-resolved profile. Core derives the
+    // internal per-image cap from requestImageMaxBytes during normalization;
+    // this adapter builds its own profile, so mirror that derived field here.
+    profile.maxImageBytes = profile.requestImageMaxBytes;
     const models = [];
     const controls = new Map();
     const configuredMaxTokens = new Map();
