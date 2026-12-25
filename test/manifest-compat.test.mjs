@@ -14,7 +14,7 @@ const CORE_PEERS = [
   '@deepseek-ai/dsh-attachment',
   '@deepseek-ai/dsh-host-webserver',
 ];
-const CORE_RANGE = '>=0.2.1-rc.4 <0.3.0 || >=0.2.2-rc.1 <0.3.0 || 0.3.0-alpha.1 || 0.3.0-rc.1 || 0.3.0-rc.2';
+const CORE_RANGE = '>=0.2.1-rc.4 || >=0.2.2-rc.1 || >=0.2.3-0 || >=0.3.0-0 || >=0.4.0-0';
 const PI_AI_RANGE = '>=1.1.0 <2.0.0';
 
 // 本项目 peer 范围只使用 >=、< 与 ||。这里实现该子集的比较，用于回归
@@ -60,7 +60,8 @@ function satisfies(version, range, { includePrerelease = false } = {}) {
   });
 }
 
-test('Core peers 匹配 alpha.1 并保留可选安装属性', () => {
+test('宿主只声明实际最低版本，Core peers 保留可选安装属性', () => {
+  assert.equal(manifest.engines.dsh, '>=0.2.1-rc.4');
   for (const name of CORE_PEERS) {
     assert.equal(manifest.peerDependencies[name], CORE_RANGE, name);
     assert.equal(manifest.peerDependenciesMeta[name].optional, true, name);
@@ -83,14 +84,14 @@ test('pi-ai peer 覆盖 1.1.0、1.5.0 与目标 1.9.0', () => {
 });
 
 test('Core 范围在 npm 默认 semver 与宿主 includePrerelease 下都匹配历史与目标版本', () => {
-  for (const version of ['0.2.1-rc.4', '0.2.1-rc.5', '0.2.1', '0.2.2-rc.1', '0.2.2', '0.2.9', '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0-rc.2']) {
+  for (const version of ['0.2.1-rc.4', '0.2.1-rc.5', '0.2.1', '0.2.2-rc.1', '0.2.2', '0.2.9', '0.3.0-alpha.1', '0.3.0-rc.1', '0.3.0-rc.2', '0.4.0-alpha.1', '0.4.0', '1.0.0']) {
     for (const opts of [{}, { includePrerelease: true }]) {
       assert.ok(satisfies(version, CORE_RANGE, opts), `${version} ${JSON.stringify(opts)}`);
     }
   }
   assert.ok(!satisfies('0.2.0', CORE_RANGE));
-  assert.ok(!satisfies('0.3.0', CORE_RANGE));
-  assert.ok(!satisfies('0.3.0-alpha.2', CORE_RANGE));
+  assert.ok(satisfies('0.3.0-alpha.2', CORE_RANGE));
+  assert.ok(satisfies('9.0.0-alpha.1', CORE_RANGE, { includePrerelease: true }));
 });
 
 test('manifest 版本为普通版本，发布到 latest 渠道', () => {
