@@ -3,10 +3,8 @@
 // 页面职责：
 //   1. 账号管理：密钥只在填写及保存请求中使用，读取账号时不回显。
 //   2. 双套餐卡片：Agent 套餐与编程套餐各自独立选择账号、拉取模型目录、刷新额度。
-//      额度随设置页可见自动轮询（打开即查、每 60 秒一次、失败退避、隐藏时暂停），
-//      结果在模块作用域留存，重开设置页先显示上次结果。
-//   3. 网页登录：登录前先讲清副作用，登录中只展示状态与取消入口；
-//      官方 CLI 在系统默认浏览器里完成授权，页面既不接触授权码，也不接触 token。
+//      页面可见时每 30 秒读取 Host 快照，自动采集和失败退避由 Host 负责。
+//   3. 网页登录：用户打开官方链接，授权码只在本次提交时传给 Host，不接触 token。
 //   4. 模型管理：套餐启用开关、逐模型启用开关、模型参数编辑与恢复默认。
 //      套餐与模型的停用只影响路由注册，不会清掉账号选择与已保存的参数。
 //
@@ -87,7 +85,7 @@ const NEW_LOGIN_ACCOUNT = '__new__';
 const LOGIN_STATE_LABELS = {
   idle: '尚未开始登录。',
   launching: '正在生成官方登录链接…',
-  waiting: '请在浏览器中完成登录，并粘贴页面显示的授权码。',
+  waiting: '等待官方页面的授权码。',
   verifying: '正在验证登录结果…',
   success: '登录成功，凭据已保存。',
   cancelled: '登录已取消。',
@@ -228,14 +226,22 @@ function applyThinkingPreset(preset, model) {
 /** 温度与输出 token 的已知约束：思考开启时上游可能忽略温度。 */
 const TEMPERATURE_HINT = '开启思考时上游可能忽略温度；输出 token 还受思考预算与上下文长度约束。';
 
+const TRUSTED_CONNECTION_HINT = '请使用本机回环地址或 HTTPS（页面与基地址须同源），也可使用受信任的 DSH 桌面桥。不支持自定义 fetch 或 rpc 传输。';
+const LOGIN_CONNECTION_HINT = `${TRUSTED_CONNECTION_HINT}当前连接不能发起网页登录、查看链接或提交授权码。`;
+const KEY_CONNECTION_HINT = `${TRUSTED_CONNECTION_HINT}当前连接不能直接填写密钥。`;
+
+// 只有本地发送前检查能确认请求未发出，不能凭远端返回的错误文案判断。
+class LoginConnectionError extends Error {}
+
 /**
  * 启动网页登录前必须让用户看到的影响说明。
  * 这几条是登录的真实副作用，缺一条就可能让人以为会覆盖本机 CLI 身份或删掉凭据。
  */
 const LOGIN_CONFIRM_NOTES = [
-  '登录使用官方 ArkCli 的无浏览器两段式流程：先生成官方登录链接，你在任意设备的浏览器完成 SSO 后，把页面显示的授权码粘贴回设置页；官方 CLI 负责完成交换与凭据落盘，插件不打开浏览器、不读取网页或授权码内容。',
+  '可在任意设备上打开官方登录链接，确认身份后完成 SSO，再回到此设置页提交授权码。插件不会自动打开浏览器或读取官方网页。',
+  '提交时，宿主校验授权码格式并交给官方 CLI 交换凭据。插件不保存授权码，也不将它写入日志。',
   '登录得到的凭据保存在本插件为该账号准备的隔离目录里，不会改变你原有 CLI 的默认身份。',
-  '取消登录或删除账号元数据都不会删除已经保存的凭据；需要清理时请自行处理该账号的隔离目录。',
+  '开始保存身份后不能取消。取消登录或删除账号都不会删除已经保存的凭据。',
   'OAuth 登录会绑定该账号可用的个人套餐，模型调用与额度查询使用对应套餐的登录身份，无需另外填写 AK/SK。',
   '官方 SSO 登录态有效期 48 小时：有效期内官方 CLI 自动续期凭据，到期后需要重新网页登录。',
   '授权码 10 分钟内有效；过期请取消本次登录并重新生成登录链接。'
@@ -523,12 +529,12 @@ function resetEpoch(value) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-function resetCountdown(value, now) {
+function resetCountdown(value, now, autoRefresh) {
   const target = resetEpoch(value);
   if (target === null) return value ? '重置时间不可用' : '重置时间未提供';
   const seconds = Math.ceil((target - now) / 1000);
   // 轮询会自动更新窗口；到期本身不推断额度已恢复，只提示等待下一次刷新。
-  if (seconds <= 0) return '已到重置时间，等待自动刷新';
+  if (seconds <= 0) return autoRefresh ? '已到重置时间，等待自动刷新' : '已到重置时间，请手动刷新';
   const days = Math.floor(seconds / 86400);
   const hours = Math.floor(seconds % 86400 / 3600);
   const minutes = Math.floor(seconds % 3600 / 60);
@@ -538,7 +544,7 @@ function resetCountdown(value, now) {
   return `距重置 ${minutes ? `${minutes}分 ` : ''}${remainder}秒`;
 }
 
-/** 登录态临期提醒阈值：剩余不足 2 小时升级为警告。 */
+/** 登录态临期提醒阈值：剩余不超过 2 小时升级为警告。 */
 const LOGIN_EXPIRY_WARN_MS = 2 * 60 * 60 * 1000;
 
 /**
@@ -602,16 +608,93 @@ function formatTokenCount(value) {
  * @returns {{jobId: string|null, accountId: string|null, state: string, message: string, url: string|null, authMode: string|null}} 登录状态
  */
 function normalizeLogin(value) {
-  const source = value && typeof value === 'object' ? value : {};
+  // 空回包不等于 Host 明确返回 idle；否则会误停轮询并提前解锁账号。
+  if (typeof value?.state !== 'string' || !Object.hasOwn(LOGIN_STATE_LABELS, value.state)
+    || (value.state === 'idle' ? value.jobId != null : typeof value.jobId !== 'string' || !value.jobId.trim())) {
+    throw new Error('登录状态不完整，请刷新状态。');
+  }
+  const source = value;
   return {
     jobId: typeof source.jobId === 'string' ? source.jobId : null,
     accountId: typeof source.accountId === 'string' ? source.accountId : null,
-    state: typeof source.state === 'string' ? source.state : 'idle',
+    state: source.state,
     message: typeof source.message === 'string' ? redactSecrets(source.message) : '',
     url: typeof source.url === 'string' ? source.url : null,
     authMode: typeof source.authMode === 'string' ? source.authMode : null,
-    ...(source.errorKind === 'arkcli-update-required' ? { errorKind: source.errorKind } : {})
+    committing: source.committing === true,
+    ...(['arkcli-update-required', 'binding-save-unconfirmed'].includes(source.errorKind) ? { errorKind: source.errorKind } : {})
   };
+}
+
+function isNewLogin(login, attempt) {
+  return Boolean(login.jobId && login.jobId !== attempt.previousJobId && login.accountId === attempt.accountId);
+}
+
+function normalizeLoginAction(value, target, action) {
+  const next = normalizeLogin(value);
+  // cancel() 返回 Host 的当前任务，即使请求已无法取消原任务。
+  const matches = next.jobId === target.jobId && next.accountId === target.accountId;
+  if (matches && action === 'cancel' && (next.committing ? next.state === 'verifying'
+    : ['cancelled', 'success', 'error'].includes(next.state))) return next;
+  if (matches && action === 'submit' && next.state === 'verifying' && !next.committing) {
+    // submitCode() 同步进入核验阶段。这个回包无需携带任何文案、链接或额外数据。
+    return { jobId: target.jobId, accountId: target.accountId, state: 'verifying', message: '', url: null };
+  }
+  throw new Error('登录操作结果未确认');
+}
+
+function advanceLogin(previous, next) {
+  // 同一登录任务只能向前推进。较早发出的读取或提交回包可能晚于下一次轮询。
+  const sameJob = previous.jobId === next.jobId
+    && (!previous.accountId || !next.accountId || previous.accountId === next.accountId);
+  if (sameJob && next.jobId && LOGIN_ACTIVE_STATES.includes(next.state)) {
+    const stage = LOGIN_ACTIVE_STATES.indexOf(previous.state);
+    if (stage < 0 || stage > LOGIN_ACTIVE_STATES.indexOf(next.state) || (previous.committing && !next.committing)) return previous;
+  }
+  // Host 保留上次终态。补读到旧记录或其他账号时，注明它不是本次目标；
+  // 此后提示只跟随该记录，不能带到下一项任务。
+  const attempt = previous.lostStart;
+  if (attempt && (sameJob || (!previous.jobId && previous.state === 'launching')) && !isNewLogin(next, attempt)) {
+    next = { ...next, lostStart: attempt };
+  }
+  const action = previous.pendingAction ?? previous.inFlightAction;
+  if (!sameJob && action) return { ...next, replacedAction: action };
+  if (sameJob && previous.replacedAction) return { ...next, replacedAction: previous.replacedAction };
+  // RPC 尚未返回时，等待或仍可取消的进度只能说明查询当时的状态。
+  if (sameJob && previous.inFlightAction && !next.committing && LOGIN_ACTIVE_STATES.includes(next.state)
+    && (action === 'cancel' || next.state === 'waiting')) return { ...next, inFlightAction: action };
+  return next;
+}
+
+function replacedLoginActionText(login) {
+  const action = login.replacedAction === 'cancel' ? '取消结果' : '授权码提交结果';
+  const current = login.jobId ? '当前显示的是另一登录任务。' : '当前未检测到登录任务。';
+  return `原任务已不在当前记录中，${action}无法确认。${current}`;
+}
+
+function loginRecoveryText(login, accounts) {
+  const { accountId, previousJobId } = login.lostStart;
+  if (login.jobId) {
+    const found = login.jobId === previousJobId ? '上次登录' : login.accountId ? '其他账号的登录' : '未标明账号的登录';
+    return `只查到${found}记录，无法确认本次登录（${accountId}）的结果。请核对账号绑定后再决定是否重试。`;
+  }
+  const help = accounts.some(account => account.id === accountId)
+    ? `请在本地账号（${accountId}）上重试。` : '请重新选择账号或发起网页登录。';
+  return `连接已恢复，未检测到进行中的登录。${help}`;
+}
+
+function loginProgressText(login) {
+  if (login.committing) return '正在保存登录身份，不能取消。请等待结果。';
+  if (!login.jobId) return '启动结果暂无法确认，正在同步。请勿重复登录或修改账号与套餐。';
+  if (login.pendingAction === 'cancel') return '取消结果未确认，正在同步登录进度，请等待结果。';
+  if (login.pendingAction === 'submit') return '授权码提交结果未确认，正在同步登录进度，请勿重复提交。';
+  return '登录期间暂不能修改账号与套餐，请完成登录或取消后继续。';
+}
+
+function loginResultText(login) {
+  if (login.errorKind === 'binding-save-unconfirmed') return login.message || '保存结果未确认，请刷新状态核对账号绑定。';
+  if (login.state === 'cancelled' && login.message.startsWith('登录已取消')) return login.message;
+  return [LOGIN_STATE_LABELS[login.state], login.message].filter(Boolean).join(' ');
 }
 
 /**
@@ -1044,7 +1127,7 @@ function windowSummary(window) {
  * @param {object} props 组件属性
  * @returns {object} 元素树
  */
-function QuotaWindows({ quota }) {
+function QuotaWindows({ quota, autoRefresh }) {
   const [now, setNow] = react.useState(() => Date.now());
   // 每个套餐共享一个时钟；仅更新额度组件，不反复重绘模型列表。
   const resetSignature = JSON.stringify((Array.isArray(quota?.windows) ? quota.windows : [])
@@ -1063,7 +1146,7 @@ function QuotaWindows({ quota }) {
     }, 1000);
     return () => clearInterval(timer);
   }, [resetSignature]);
-  if (!quota) return h('p', { style: style.muted }, '后台正在采集额度，采集完成后会自动显示；也可点击「刷新额度」立即采集。');
+  if (!quota) return autoRefresh ? h('p', { style: style.muted }, '后台正在采集额度，采集完成后会自动显示；也可点击「刷新额度」立即采集。') : null;
   if (quota.state === 'no-key') {
     // no-key 有两种成因：OAuth 账号没绑定该套餐，或引用名账号缺 AK/SK。
     // 先显示后端给的原因，再补一条网页登录的出路。
@@ -1120,7 +1203,7 @@ function QuotaWindows({ quota }) {
           }, h('div', { className: 'vcp-quota-fill', style: { width: `${remaining}%`, minWidth: remaining > 0 ? 4 : 0 } })) : null,
           usageParts.length ? h('div', { className: 'vcp-quota-meta' }, usageParts.join(' · ')) : null,
           h('div', { className: 'vcp-quota-reset', 'aria-live': 'off' },
-            h('span', null, resetCountdown(item?.resetsAt, now)),
+            h('span', null, resetCountdown(item?.resetsAt, now, autoRefresh)),
             resetEpoch(item?.resetsAt) !== null
               ? h('time', { dateTime: item.resetsAt, title: '仅在接口返回有效时间时显示倒计时' }, `重置于 ${formatTime(item.resetsAt)}`) : null));
       })
@@ -1608,6 +1691,7 @@ function planContext(plan, snapshot, rawQuota) {
  * @returns {string} 摘要文案
  */
 function quotaSummary(context) {
+  if (context?.providerEnabled === false) return '已停用 · 手动刷新';
   const windows = Array.isArray(context?.quota?.windows) ? context.quota.windows : [];
   for (const kind of ['month', 'week', '5h', 'day']) {
     const item = windows.find((window) => window?.kind === kind);
@@ -1639,7 +1723,7 @@ function PlanPanel({ plan, summary, children }) {
 
 /** 额度面板：只承载额度窗口与刷新入口；套餐开关与账号选择在「账号与登录」标签。 */
 function PlanQuotaPanel({ plan, context, busy, quotaBusy, onQuota, onGoLogin, onScrollAccounts }) {
-  const { account, quota, auth } = context;
+  const { account, quota, auth, providerEnabled } = context;
   // 全局 busy（含登录进行中）必须锁住刷新与跳转入口：登录期间不允许再起第二个登录任务。
   const disabled = busy !== null;
   return h('section', { className: 'vcp-quota-section', 'aria-busy': Boolean(quotaBusy), 'aria-label': `${PLAN_TITLES[plan]}额度` },
@@ -1657,17 +1741,18 @@ function PlanQuotaPanel({ plan, context, busy, quotaBusy, onQuota, onGoLogin, on
     quotaBusy && !quota ? h('p', { role: 'status', style: style.muted }, `正在查询${PLAN_TITLES[plan]}的额度…`) : null,
     !account ? h('p', { style: style.muted }, '请先在「账号与登录」里为此套餐选择账号。')
       : !quota && !auth.quota ? h('p', { style: style.muted }, '完成此套餐的登录绑定或额度鉴权配置后，即可查询额度。')
-      : h(QuotaWindows, { quota }),
+      : h(QuotaWindows, { quota, autoRefresh: providerEnabled }),
     // 自动刷新失败不覆盖已有窗口，只在这里说明数据还是上一次的。
     quota?.refreshError
       ? h('div', { role: 'status', style: style.warn },
-        h('span', null, `额度更新失败：${describeError(quota.refreshError)}；当前显示 ${formatTime(quota.updatedAt)} 的数据，稍后自动重试。`),
+        h('span', null, `额度更新失败：${describeError(quota.refreshError)}；当前显示 ${formatTime(quota.updatedAt)} 的数据${providerEnabled ? '，稍后自动重试' : ''}。`),
         // 登录/协议失效是唯一能直接修好的类别：给出到账号区重新登录的入口。
         quota.errorKind === 'auth' && account
           ? h('button', { type: 'button', style: style.btn, disabled, onClick: () => onGoLogin(account.id) }, '去重新登录')
           : null)
       : null,
-    quota?.updatedAt ? h('p', { style: style.muted }, `额度采集于 ${formatTime(quota.updatedAt)} · 后台会定期刷新`) : null);
+    account && !providerEnabled ? h('p', { style: style.muted }, `套餐已停用，额度不再自动刷新。${quota?.updatedAt ? `上次采集于 ${formatTime(quota.updatedAt)}。` : ''}`)
+      : quota?.updatedAt ? h('p', { style: style.muted }, `额度采集于 ${formatTime(quota.updatedAt)} · 后台会定期刷新`) : null);
 }
 
 /** 模型面板：模型目录、拉取入口、逐模型开关与参数编辑。 */
@@ -1835,6 +1920,32 @@ function PlanAccessPanel({ plan, context, busy, onSelect, onToggleProvider, onGo
         h('p', { style: style.muted }, '能力参数采用插件固化快照；拉取只更新可用模型清单，手动覆盖优先。'))));
 }
 
+// 授权码只留在当前任务的输入框，组件状态只记录是否可提交。
+function LoginCodeForm({ disabled, onSubmit }) {
+  const input = react.useRef(null);
+  const [hasCode, setHasCode] = react.useState(false);
+  const submit = () => {
+    if (disabled) return;
+    const code = input.current?.value.trim();
+    if (code) onSubmit(code);
+  };
+  return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+    h('label', { style: style.field },
+      h('span', { style: style.label }, '粘贴官方页面显示的授权码（不是账号密码）'),
+      h('input', {
+        type: 'password', ref: input, style: style.input, disabled,
+        placeholder: '授权码', autoComplete: 'one-time-code', spellCheck: false, maxLength: 4096,
+        enterKeyHint: 'send', onChange: event => setHasCode(Boolean(event.target.value.trim())),
+        onKeyDown: event => {
+          if (event.key !== 'Enter' || event.nativeEvent?.isComposing) return;
+          event.preventDefault();
+          submit();
+        }
+      })),
+    h('div', { style: style.row },
+      h('button', { type: 'button', style: style.primary, disabled: disabled || !hasCode, onClick: submit }, '提交授权码')));
+}
+
 /**
  * 账号区：账号列表、新增 / 编辑表单、删除二次确认、网页登录状态。
  *
@@ -1845,14 +1956,14 @@ function AccountPanel({ snapshot, editor, confirmDelete, loginConfirm, login, bu
   const accounts = Array.isArray(snapshot?.accounts) ? snapshot.accounts : [];
   const disabled = busy !== null;
   const loginActive = LOGIN_ACTIVE_STATES.includes(login.state);
-  const loginUnavailable = disabled || loginActive || arkCliSetup.blocked;
+  const loginUnavailable = disabled || loginActive || arkCliSetup.blocked || !canSendCredentials;
   const loginUrl = safeLoginUrl(login.url);
-  const [loginCode, setLoginCode] = react.useState('');
+  const blockedInput = login.state === 'waiting' && !canSendCredentials;
+  const invalidLink = Boolean(login.url && !loginUrl);
+  const syncing = loginActive && !login.jobId;
+  const previousResult = !loginActive && login.jobId && login.jobId === login.lostStart?.previousJobId;
   const [accountsOpen, setAccountsOpen] = react.useState(false);
   const mustShowAccounts = !accounts.length || loginActive || Boolean(editor || confirmDelete || loginConfirm || loginUrl);
-  // 新登录任务开始 / 登录结束时清理授权码，避免跨会话残留误提交；提交失败保留原值。
-  react.useEffect(() => { setLoginCode(''); }, [login.jobId]);
-  react.useEffect(() => { if (!loginActive) setLoginCode(''); }, [loginActive]);
   react.useEffect(() => {
     if (loginActive || editor || confirmDelete || loginConfirm) setAccountsOpen(true);
   }, [loginActive, editor, confirmDelete, loginConfirm]);
@@ -1865,7 +1976,8 @@ function AccountPanel({ snapshot, editor, confirmDelete, loginConfirm, login, bu
       title: '账号与登录',
       action: h('span', { style: style.chip }, `${accounts.length} 个账号`)
     }),
-    h(ArkCliSetup, { setup: arkCliSetup, disabled: disabled || loginActive }),
+    h(ArkCliSetup, { setup: arkCliSetup, disabled: disabled || loginActive, canLogin: !loginUnavailable }),
+    !canSendCredentials ? h(Notice, { tone: 'warn', role: 'status' }, LOGIN_CONNECTION_HINT) : null,
     h('details', { className: 'vcp-accounts-disclosure', open: mustShowAccounts || accountsOpen,
       onToggle: (event) => {
         const nextOpen = event?.target?.open ?? false;
@@ -1916,7 +2028,8 @@ function AccountPanel({ snapshot, editor, confirmDelete, loginConfirm, login, bu
                 h('p', { style: style.muted }, `AK 引用：${account.accessKeyRef || '未配置'} · SK 引用：${account.secretKeyRef || '未配置'}`)),
             account.cliProfile ? h('p', { style: style.muted }, `ArkCli Profile：${account.cliProfile}`) : null)),
           h('div', { className: 'vcp-actions' },
-            h('button', { type: 'button', style: style.btn, disabled: loginUnavailable, onClick: () => onRequestLogin(account.id) }, loginActive ? '登录进行中…' : '网页登录'),
+            h('button', { type: 'button', style: style.btn, disabled: loginUnavailable, onClick: () => onRequestLogin(account.id) },
+              loginActive && login.accountId === account.id ? (syncing ? '正在同步登录状态…' : '登录进行中…') : '网页登录'),
             h('button', { type: 'button', style: style.btn, disabled: disabled || loginActive, onClick: () => onEdit(account) }, '编辑'),
             confirmDelete === account.id
               ? h('button', { type: 'button', style: style.danger, disabled: disabled || loginActive, onClick: () => onConfirmDelete(account.id) }, '确认删除')
@@ -1949,56 +2062,35 @@ function AccountPanel({ snapshot, editor, confirmDelete, loginConfirm, login, bu
       h('button', { type: 'button', style: style.btn, disabled: disabled || loginActive || editor !== null, onClick: onNew }, '新增账号')),
     accounts.length > 0 && loginConfirm === NEW_LOGIN_ACCOUNT ? h('div', { className: 'vcp-confirm' },
       h('strong', null, '创建独立账号并网页登录'),
-      h('p', { style: style.muted }, '使用新的本地账号保存登录结果，不覆盖已有账号或更改当前套餐选择。请在官方页面确认实际授权身份，完成后把授权码粘贴回设置页。'),
+      h('p', { style: style.muted }, '使用新的本地账号保存登录结果，不覆盖已有账号或更改当前套餐选择。'),
       h('ul', { style: { margin: 0, paddingLeft: 18 } }, LOGIN_CONFIRM_NOTES.map((note, index) => h('li', { key: index, style: style.muted }, note))),
       h('div', { style: style.row },
         h('button', { type: 'button', style: style.primary, disabled: loginUnavailable, onClick: () => onConfirmLogin(NEW_LOGIN_ACCOUNT) }, '确认并生成登录链接'),
         h('button', { type: 'button', style: style.btn, disabled, onClick: onCancelLoginConfirm }, '取消'))) : null,
     editor ? h(AccountForm, { editor, busy: busy ?? (loginActive ? 'login-active' : null), canSendCredentials, canStoreCredentials: snapshot?.canStoreCredentials === true, onChangeDraft, onSave, onCancel: onCancelEdit }) : null,
-    login.state === 'idle' && !login.message && !loginUrl ? null
+    (login.state === 'idle' && !login.message && !loginUrl) || previousResult ? null
       : ['success', 'cancelled', 'error'].includes(login.state)
         ? h(Notice, {
           tone: login.state === 'success' ? 'success' : login.state === 'cancelled' ? 'muted' : 'error',
           role: login.state === 'success' ? 'status' : 'alert'
-        }, `${loginAccount ? `账号 ${accountName(loginAccount)}：` : ''}${LOGIN_STATE_LABELS[login.state] ?? login.state}${login.message ? ` ${login.message}` : ''}`)
+        }, `${login.replacedAction ? '另一登录任务 · ' : ''}${loginAccount ? `账号 ${accountName(loginAccount)}：` : ''}${loginResultText(login)}`)
         : h('div', { className: 'vcp-login-status', role: loginActive ? 'status' : undefined },
       h('div', { style: { fontWeight: 650, fontSize: 13 } }, '登录状态'),
-      loginAccount ? h('p', { style: style.muted }, `当前登录账号：${accountName(loginAccount)}（${loginAccount.id}）`) : null,
+      login.accountId ? h('p', { style: style.muted }, `当前登录账号：${loginAccount ? `${accountName(loginAccount)}（${loginAccount.id}）` : login.accountId}`) : null,
       authMode ? h('p', { style: style.muted }, `凭据来源：${AUTH_MODE_LABELS[authMode] ?? authMode}`) : null,
-      h('p', { style: style.muted }, LOGIN_STATE_LABELS[login.state] ?? login.state),
-      login.message ? h('p', { style: style.muted }, login.message) : null,
-      login.url && !loginUrl ? h(Notice, { tone: 'error', role: 'alert' }, '登录链接未通过安全校验，已隐藏；请重新发起登录。') : null,
-      loginUrl ? h('a', { href: loginUrl, target: '_blank', rel: 'noopener noreferrer', style: { fontSize: 12, color: 'var(--dsw-alias-link, inherit)' } }, '打开官方登录链接') : null,
+      h('p', { style: style.muted }, login.pendingAction ? loginProgressText(login)
+        : syncing ? '正在同步登录任务，请勿重复发起。'
+        : login.committing ? '正在保存已核验的身份，不能取消。'
+          : blockedInput ? '请通过可信连接回到同一个 DSH Host 继续登录，或在此请求取消。'
+            : LOGIN_STATE_LABELS[login.state] ?? login.state),
+      login.message && !blockedInput && !invalidLink && !login.committing && !login.pendingAction ? h('p', { style: style.muted }, login.message) : null,
+      invalidLink ? h(Notice, { tone: 'error', role: 'alert' }, '登录链接未通过安全校验，已隐藏。请先取消当前登录，再重新生成链接。') : null,
+      loginUrl && canSendCredentials ? h('a', { href: loginUrl, target: '_blank', rel: 'noopener noreferrer', style: { fontSize: 12, color: 'var(--dsw-alias-link, inherit)' } }, '打开官方登录链接') : null,
       login.state === 'waiting' ? h('p', { style: style.muted }, '授权码 10 分钟内有效；登录完成后官方 SSO 登录态有效期 48 小时，有效期内由官方 CLI 自动续期。') : null,
-      loginUrl && login.state === 'waiting'
-        ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
-          h('label', { style: style.field },
-            h('span', { style: style.label }, '粘贴官方页面显示的授权码'),
-            h('input', {
-              type: 'text', style: style.input, value: loginCode,
-              placeholder: '授权码', autoComplete: 'one-time-code', spellCheck: false, maxLength: 512,
-              enterKeyHint: 'send', disabled: disabled || !login.jobId,
-              onChange: (event) => setLoginCode(String(event?.target?.value ?? '')),
-              onKeyDown: (event) => {
-                if (event?.key !== 'Enter') return;
-                event.preventDefault();
-                const value = loginCode.trim();
-                if (!value || disabled || !login.jobId) return;
-                onSubmitLoginCode?.(value);
-              }
-            })),
-          h('div', { style: style.row },
-            h('button', {
-              type: 'button', style: style.primary,
-              disabled: disabled || !login.jobId || !loginCode.trim(),
-              onClick: () => {
-                const value = loginCode.trim();
-                if (!value) return;
-                onSubmitLoginCode?.(value);
-              }
-            }, '提交授权码'))) : null,
-      loginActive
-        ? h('button', { type: 'button', style: style.btn, disabled: disabled || !login.jobId, onClick: onCancelLogin }, login.jobId ? '取消登录' : '同步状态后可取消登录')
+      canSendCredentials && loginUrl && login.state === 'waiting'
+        ? h(LoginCodeForm, { key: login.jobId, disabled: disabled || syncing || Boolean(login.pendingAction), onSubmit: onSubmitLoginCode }) : null,
+      loginActive && !login.committing
+        ? h('button', { type: 'button', style: style.btn, disabled: disabled || syncing || login.pendingAction === 'cancel', onClick: onCancelLogin }, login.jobId ? '取消登录' : '同步状态后可取消登录')
         : null)))
   );
 }
@@ -2045,7 +2137,7 @@ function AccountForm({ editor, busy, canSendCredentials, canStoreCredentials, on
       h('div', { className: 'vcp-fields' },
         secretField('access-key', 'IAM AccessKey（额度，可选）', draft.accessKeyRef),
         secretField('secret-key', 'IAM SecretKey（额度，可选）', draft.secretKeyRef)),
-      h('p', { style: style.muted }, !canSendCredentials ? '请使用本机回环地址或 HTTPS 填写密钥；也可在高级配置使用已有引用。'
+      h('p', { style: style.muted }, !canSendCredentials ? '当前连接不能直接填写密钥，可在高级配置使用已有引用。'
         : canStoreCredentials ? '填写所用套餐的 API Key 即可推理；查额度还需 IAM AK/SK。密钥由 DSH 凭据服务保存。' : '当前宿主未提供可写凭据服务；可在高级配置填写已有引用。')),
     h('details', { className: 'vcp-details' },
       h('summary', { style: style.summary }, '高级配置：凭据引用与 CLI Profile'),
@@ -2077,7 +2169,6 @@ function VolcengineProviderSection({ client }) {
   const [loading, setLoading] = react.useState(true);
   const [busy, setBusy] = react.useState(null);
   const [notice, setNotice] = react.useState(null);
-  // 重开设置页时先用模块里留存的上次额度，首帧不再是「未获取」。
   // 额度快照由 Host 中间层随 read / snapshots 下发，首屏不再是空的。
   const [quotas, setQuotas] = react.useState({});
   const [quotaBusy, setQuotaBusy] = react.useState({});
@@ -2088,7 +2179,7 @@ function VolcengineProviderSection({ client }) {
   const [login, setLogin] = react.useState({ jobId: null, state: 'idle', message: '', url: null, authMode: null });
   // 默认落在额度分区：它是打开设置时最先要看的结论，模型与账号按需切换。
   const [settingsTab, setSettingsTab] = react.useState('quota');
-  const arkCliSetup = useArkCliSetup(client, !loading && settingsTab === 'accounts');
+  const arkCliSetup = useArkCliSetup(client, Boolean(snapshot) && settingsTab === 'accounts');
   const settingsTabPrefix = react.useRef(`vcp-tabs-${Math.random().toString(36).slice(2, 9)}`).current;
   const tabInitializedRef = react.useRef(false);
   const pendingNavigationRef = react.useRef(null);
@@ -2097,6 +2188,7 @@ function VolcengineProviderSection({ client }) {
   const busyRef = react.useRef(null);
   const handledLoginRef = react.useRef(null);
   const readSequenceRef = react.useRef(0);
+  const loginActionSequenceRef = react.useRef(0);
   const quotaEpochRef = react.useRef(0);
   const revisionRef = react.useRef(null);
   const fingerprintRef = react.useRef(null);
@@ -2106,11 +2198,11 @@ function VolcengineProviderSection({ client }) {
     return () => { aliveRef.current = false; };
   }, []);
 
-  // 空账号自动进入账号与登录：用 layout effect 在浏览器绘制前切换，避免首帧先画出额度面板再跳走。
+  // 仅首屏定位到空账号或待续办的登录；后续刷新不打断用户已选择的分区。
   react.useLayoutEffect(() => {
     if (tabInitializedRef.current || !snapshot) return;
     tabInitializedRef.current = true;
-    if (!snapshot.accounts?.length) setSettingsTab('accounts');
+    if (!snapshot.accounts?.length || LOGIN_ACTIVE_STATES.includes(snapshot.login?.state)) setSettingsTab('accounts');
   }, [snapshot]);
 
   react.useEffect(() => {
@@ -2130,15 +2222,19 @@ function VolcengineProviderSection({ client }) {
   }, [settingsTab, settingsTabPrefix]);
 
   /** 把一次 read 返回的整份快照落到状态里。 */
-  const applySnapshot = react.useCallback((value) => {
-    if (!aliveRef.current || !value) return;
-    // 写操作的新快照使更早发起的 read 失效，避免迟到响应覆盖新状态。
-    readSequenceRef.current += 1;
-    const fingerprint = JSON.stringify({ active: value.active, accounts: (value.accounts ?? []).map(account => ({
+  const applySnapshot = react.useCallback((value, syncLogin = true) => {
+    if (!aliveRef.current) return;
+    const incoming = normalizeLogin(value?.login);
+    if (!Array.isArray(value.accounts) || typeof value.revision !== 'string' || !value.revision) {
+      throw new Error('账号状态不完整，请刷新状态。');
+    }
+    const fingerprint = JSON.stringify({ active: value.active, accounts: value.accounts.map(account => ({
       id: account.id, authMode: account.authMode, loggedAt: account.loggedAt, identity: account.identity,
       profiles: account.oauthProfiles, apiKeyRefs: account.apiKeyRefs, accessKeyRef: account.accessKeyRef,
       secretKeyRef: account.secretKeyRef, hasApiKeys: account.hasApiKeys, hasQuotaAccess: account.hasQuotaAccess
     })) });
+    // 只有可用的新快照才能作废旧读取；提前递增会让本次解析失败连同重试入口一起被忽略。
+    readSequenceRef.current += 1;
     if (fingerprintRef.current !== fingerprint) {
       fingerprintRef.current = fingerprint;
       quotaEpochRef.current += 1;
@@ -2153,22 +2249,23 @@ function VolcengineProviderSection({ client }) {
     // NEW_LOGIN_ACCOUNT 是「登录其他账号」哨兵，不对应真实账号，保留。
     const accountStillExists = id => id === NEW_LOGIN_ACCOUNT || (value.accounts ?? []).some(account => account.id === id);
     setConfirmDelete(previous => previous !== null && accountStillExists(previous) ? previous : null);
-    setLoginConfirm(previous => previous !== null && accountStillExists(previous) ? previous : null);
+    setLoginConfirm(previous => previous !== null && accountStillExists(previous) && !LOGIN_ACTIVE_STATES.includes(value.login?.state) ? previous : null);
+    setLoadError(null);
     setLoading(false);
-    const incoming = value.login ? normalizeLogin(value.login) : null;
-    if (incoming) setLogin(incoming);
+    if (syncLogin) setLogin(previous => advanceLogin(previous, incoming));
   }, []);
 
 
   /** 重新读取全部状态。 */
   const refresh = react.useCallback(async () => {
     const sequence = ++readSequenceRef.current;
+    const actionSequence = loginActionSequenceRef.current;
     setLoading(true);
     setLoadError(null);
     try {
       const value = await client.invoke({ op: 'read' });
       if (!aliveRef.current || sequence !== readSequenceRef.current) return;
-      applySnapshot(value);
+      applySnapshot(value, actionSequence === loginActionSequenceRef.current);
       setLoading(false);
       return value;
     } catch (error) {
@@ -2184,6 +2281,8 @@ function VolcengineProviderSection({ client }) {
   // 忙时重复点击直接忽略会让人以为按钮失灵，这里抛一个可读错误由调用方提示。
   const run = async (key, task) => {
     if (busyRef.current) {
+      // 同一登录动作的连击已有忙态反馈，不要留下覆盖实际结果的错误提示。
+      if (busyRef.current === key && ['login', 'submit-login-code', 'cancel-login'].includes(key)) return;
       setNotice({ ok: false, text: '已有操作正在进行，请等待完成后再试。' });
       return;
     }
@@ -2286,11 +2385,12 @@ function VolcengineProviderSection({ client }) {
   };
 
   // 页面只读中间层：Host 负责定时采集，这里按固定间隔拉一次内存快照。
-  const quotaTargets = JSON.stringify(PLANS.map(plan => [plan, snapshot?.active?.[plan] ?? null]));
+  const quotaTargets = JSON.stringify(PLANS.map(plan => [plan, snapshot?.active?.[plan] ?? null, providerEnabledOf(snapshot, plan)]));
   react.useEffect(() => {
     const active = JSON.parse(quotaTargets).filter(([, accountId]) => Boolean(accountId));
     if (!active.length) return undefined;
     let stopped = false;
+    let polling = false;
     let timer = null;
     const schedule = () => {
       if (stopped) return;
@@ -2299,33 +2399,38 @@ function VolcengineProviderSection({ client }) {
       if (timer && typeof timer.unref === 'function') timer.unref();
     };
     const poll = async () => {
-      if (stopped) return;
+      if (stopped || polling) return;
       // 页面隐藏时只跳过本轮读取，回前台由 visibilitychange 立即补读。
       if (typeof document !== 'undefined' && document.hidden === true) { schedule(); return; }
+      polling = true;
       const epoch = quotaEpochRef.current;
       const stale = () => stopped || !aliveRef.current || epoch !== quotaEpochRef.current;
-      let view = null;
       try {
-        view = await client.invoke({ op: 'snapshots' });
-        if (stale()) { schedule(); return; }
-        if (view?.quotas) setQuotas(view.quotas);
-        // Host 采集器更新了模型目录或账号元数据：revision 变化时重读整份快照（含模型列表）。
-        if (view?.revision && revisionRef.current && view.revision !== revisionRef.current) void refresh();
-      } catch { /* 读中间层失败不打扰用户，下一轮再读 */ }
-      // 冷启动时中间层可能还是空的：补一次采集请求，Host 无快照时会等待并回填。
-      for (const [plan, accountId] of active) {
-        if (stale()) { schedule(); return; }
-        if (view?.quotas?.[`${accountId}:${plan}`]) continue;
-        try {
-          const value = await client.invoke({ op: 'quota', plan, accountId });
-          if (stale()) { schedule(); return; }
-          if (value) setQuotas(previous => ({ ...previous, [`${accountId}:${plan}`]: { at: Date.now(), value } }));
-        } catch { /* 采集失败等下一轮或 Host 退避后再试 */ }
+        const view = await client.invoke({ op: 'snapshots' });
+        if (stale()) return;
+        // 设置变了时先重读，不能拿旧目标补采新账号或已停用套餐。
+        if (view?.revision && revisionRef.current && view.revision !== revisionRef.current) {
+          await refresh();
+          return;
+        }
+        if (!view?.quotas) return;
+        setQuotas(view.quotas);
+        for (const [plan, accountId, enabled] of active) {
+          if (stale() || (typeof document !== 'undefined' && document.hidden)) return;
+          if (!enabled || view.quotas[`${accountId}:${plan}`]) continue;
+          try {
+            const value = await client.invoke({ op: 'quota', plan, accountId });
+            if (stale()) return;
+            if (value) setQuotas(previous => ({ ...previous, [`${accountId}:${plan}`]: { at: Date.now(), value } }));
+          } catch { /* 采集失败等下一轮或 Host 退避后再试 */ }
+        }
+      } catch { /* 传输失败不代表中间层为空，不额外发起查询。 */ }
+      finally {
+        polling = false;
+        schedule();
       }
-      schedule();
     };
     void poll();
-    schedule();
     const onVisible = () => {
       if (typeof document !== 'undefined' && document.hidden === true) return;
       if (timer) clearTimeout(timer);
@@ -2415,56 +2520,99 @@ function VolcengineProviderSection({ client }) {
     }
   });
 
+  // 只丢弃登录动作之前已发出的整页刷新。迟到的失败回包不得作废成功后的身份刷新。
+  const invalidateLoginReads = react.useCallback(() => {
+    readSequenceRef.current += 1;
+    setLoading(false);
+  }, []);
+
+  // 已有明确启动诊断或用户已重新操作时，不再提示「连接已恢复」。
+  // 只清空闲提示，不能抹掉区分上次终态或其他账号所需的任务信息。
+  const clearIdleRecovery = () => setLogin(current => current.state === 'idle' && current.lostStart
+    ? { ...current, lostStart: null } : current);
+
   const startLogin = (accountId) => run('login', async () => {
-    if (arkCliSetup.blocked) return;
+    if (arkCliSetup.blocked || !client.canSendCredentials()) return;
     if (!snapshot?.revision) return;
+    invalidateLoginReads();
+    const creating = accountId === NEW_LOGIN_ACCOUNT;
+    let previousJobId = login.jobId;
     try {
       let revision = snapshot.revision;
-      if (accountId === NEW_LOGIN_ACCOUNT) {
+      if (creating) {
         const accounts = snapshot.accounts ?? [];
         let index = 1;
         while (accounts.some(account => account.id === `account-${index}`)) index++;
         accountId = `account-${index}`;
         const saved = await client.invoke({ op: 'saveAccount', revision, account: { id: accountId, label: '方舟账号', apiKeyRefs: {}, accessKeyRef: '', secretKeyRef: '' } });
+        if (!aliveRef.current) return;
         applySnapshot(saved);
+        // 创建账号期间其他页面可能已发起登录。保留新账号，继续展示 Host 的实际任务。
+        if (LOGIN_ACTIVE_STATES.includes(saved.login.state)) {
+          if (saved.login.accountId !== accountId) {
+            const lostStart = { accountId, previousJobId };
+            setLogin(current => current.jobId === saved.login.jobId ? { ...current, lostStart } : current);
+          }
+          return;
+        }
         revision = saved.revision;
+        previousJobId = saved.login.jobId;
         // 编辑草稿由 requestLogin / confirmLogin 两道门保护；此处不再清空，避免任何竞态下丢弃用户输入。
       }
       const value = await client.invoke({ op: 'startLogin', revision, accountId });
-      if (aliveRef.current) setLogin(normalizeLogin(value));
+      if (!aliveRef.current) return;
+      const started = normalizeLogin(value);
+      if (!isNewLogin(started, { accountId, previousJobId })) {
+        throw new Error('启动响应与本次登录不匹配，请刷新状态。');
+      }
+      setLogin(previous => advanceLogin(previous, started));
     } catch (error) {
       if (!aliveRef.current) return;
       const message = describeError(error);
       const cliUnavailable = /未找到官方 ArkCli|arkCliPath|原生可执行文件/.test(message);
       if (cliUnavailable) void arkCliSetup.refresh();
+      // 首次补读、手动刷新和自动重试都从同一份启动上下文判定任务归属。
+      const lostStart = { accountId, previousJobId };
+      setLogin({ jobId: null, accountId, state: 'launching', message: '', lostStart });
+      setNotice(null);
       const latest = await refresh();
-      if (!latest) {
-        setLogin({ jobId: null, accountId, state: 'launching', message: '启动结果暂无法确认，正在自动同步登录状态；确认前请勿重复登录或修改账号。' });
-        setNotice(null);
-      } else if (LOGIN_ACTIVE_STATES.includes(latest?.login?.state)) {
-        setNotice({ ok: true, text: '检测到登录仍在进行，已恢复进度；请继续官方授权或取消登录。' });
-      } else if (isRevisionConflict(error)) {
-        setNotice({ ok: false, text: '设置已在别处被改动，已刷新；请重新确认登录。', refresh: true });
-      } else {
+      if (!aliveRef.current || !latest) return;
+      if (isNewLogin(latest.login, lostStart)) {
+        if (LOGIN_ACTIVE_STATES.includes(latest.login.state)) {
+          setNotice({ ok: true, activeJobId: latest.login.jobId, text: '检测到登录仍在进行，已恢复进度。' });
+        }
+      } else if (!LOGIN_ACTIVE_STATES.includes(latest.login.state)) {
+        const failedStartJob = latest.login.jobId ?? null;
+        clearIdleRecovery();
+        if (isRevisionConflict(error)) {
+          setNotice({ ok: false, failedStartJob, text: '设置已在别处被改动，已刷新；请重新确认登录。', refresh: true });
+          return;
+        }
+        const accountExists = latest.accounts?.some(account => account.id === accountId);
+        const help = !accountExists ? (creating ? '未创建本地账号，请重新发起网页登录。' : '未找到原账号，请重新选择账号。')
+          : cliUnavailable ? '设置好 ArkCli 后可在原账号上重试。'
+            : creating ? '已创建的本地账号会保留，可在该账号上重试。' : '可在原账号上重试。';
         setNotice({
           ok: false,
-          text: cliUnavailable ? `启动登录失败：${message}。设置好 ArkCli 后可在原账号上重试。`
-            : `启动登录失败：${message}。已创建的本地账号会保留，可在该账号上重试。`,
+          failedStartJob,
+          text: `启动登录失败：${message}。${help}`,
           refresh: true,
           copyText: `火山方舟 Provider 登录诊断\n时间：${new Date().toISOString()}\n错误：${describeError(error)}`,
-        })
+        });
       }
     }
   });
 
-  // 登录前先把副作用讲清楚，确认后才让后端打开官方窗口。
+  // 登录前先把副作用讲清楚，确认后才让后端生成官方登录链接。
   // 表单编辑中不允许另起登录，避免 setEditor(null) 丢弃草稿。
   const requestLogin = (accountId) => {
+    if (!client.canSendCredentials()) return;
     if (editor) {
       setNotice({ ok: false, text: '请先保存或取消账号表单，再开始网页登录，避免草稿丢失。' });
       return;
     }
     setConfirmDelete(null);
+    clearIdleRecovery();
     setLoginConfirm(accountId);
     setNotice(null);
   };
@@ -2535,26 +2683,58 @@ function VolcengineProviderSection({ client }) {
     void startLogin(accountId);
   };
 
+  // 不保存请求内容。仅等待新一轮状态查询确认，旧请求的迟到回包不能解除保护。
+  const awaitLoginStatus = (jobId, action) => {
+    if (!aliveRef.current) return;
+    // 已发出的查询在 RPC 返回前可能只看到旧阶段。身份等整页数据仍可更新。
+    loginActionSequenceRef.current += 1;
+    setLogin(previous => {
+      if (previous.jobId !== jobId || previous.committing || !LOGIN_ACTIVE_STATES.includes(previous.state)) return previous;
+      if (action === 'submit' && previous.state !== 'waiting') return previous;
+      return { ...previous, inFlightAction: null, pendingAction: action };
+    });
+  };
+
+  const beginLoginAction = (jobId, action) => {
+    invalidateLoginReads();
+    setLogin(previous => previous.jobId === jobId
+      ? { ...previous, inFlightAction: action, pendingAction: null, replacedAction: null }
+      : previous);
+  };
+
+  const clearLoginAction = jobId => {
+    setLogin(previous => previous.jobId === jobId ? { ...previous, inFlightAction: null } : previous);
+  };
+
   const cancelLogin = () => run('cancel-login', async () => {
     const jobId = login.jobId;
-    if (!jobId) return;
+    if (!jobId || login.committing || login.pendingAction === 'cancel') return;
+    beginLoginAction(jobId, 'cancel');
     try {
-      const value = await client.invoke({ op: 'cancelLogin', jobId });
-      if (aliveRef.current) setLogin(normalizeLogin(value));
-    } catch (error) {
-      if (aliveRef.current) setNotice({ ok: false, text: `取消登录失败：${describeError(error)}` });
-    }
+      const next = normalizeLoginAction(await client.invoke({ op: 'cancelLogin', jobId }), login, 'cancel');
+      if (aliveRef.current) setLogin(previous => previous.jobId === jobId ? advanceLogin(previous, next) : previous);
+    } catch { awaitLoginStatus(jobId, 'cancel'); }
   });
 
   // 两段式 Phase 2：授权码只在本次 RPC 里传给 Host，不写入本地状态。
   const submitLoginCode = (code) => run('submit-login-code', async () => {
     const jobId = login.jobId;
-    if (!jobId) return;
+    if (!jobId || login.state !== 'waiting' || login.pendingAction) return;
+    beginLoginAction(jobId, 'submit');
+    setNotice(null);
     try {
-      const value = await client.invoke({ op: 'submitLoginCode', jobId, code });
-      if (aliveRef.current) setLogin(normalizeLogin(value));
+      const next = normalizeLoginAction(await client.invoke({ op: 'submitLoginCode', jobId, code }), login, 'submit');
+      if (aliveRef.current) setLogin(previous => previous.jobId === jobId ? advanceLogin(previous, next) : previous);
     } catch (error) {
-      if (aliveRef.current) setNotice({ ok: false, text: `提交授权码失败：${describeError(error)}` });
+      // 不把可能带有请求内容的传输错误原文带回界面。
+      if (!aliveRef.current) return;
+      if (error instanceof LoginConnectionError) {
+        clearLoginAction(jobId);
+        setNotice({ ok: false, codeJobId: jobId, text: '提交前连接检查未通过，授权码未发送。' });
+      } else if (error?.message === '授权码格式不正确') {
+        clearLoginAction(jobId);
+        setNotice({ ok: false, codeJobId: jobId, text: '授权码格式不正确，请重新复制官方页面显示的完整授权码。' });
+      } else awaitLoginStatus(jobId, 'submit');
     }
   });
 
@@ -2572,7 +2752,7 @@ function VolcengineProviderSection({ client }) {
     const secrets = Object.fromEntries(Object.entries(editor.draft.secrets ?? {}).map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
     const hasSecrets = Object.keys(secrets).length > 0;
     if (hasSecrets && !client.canSendCredentials()) {
-      setNotice({ ok: false, text: '请使用本机回环地址或 HTTPS 填写密钥。' });
+      setNotice({ ok: false, text: KEY_CONNECTION_HINT });
       return;
     }
     if (Boolean(secrets['access-key']) !== Boolean(secrets['secret-key'])) {
@@ -2612,35 +2792,50 @@ function VolcengineProviderSection({ client }) {
     }
   });
 
-  // 登录进行中：每秒轮询一次状态；流程结束即停止轮询。
+  // 未取得任务 ID 时，自动补读与手动刷新都是整页读取，手动刷新优先。
+  const manualRecovery = !login.jobId && loading;
   react.useEffect(() => {
-    if (!LOGIN_ACTIVE_STATES.includes(login.state)) return undefined;
+    if (manualRecovery || !LOGIN_ACTIVE_STATES.includes(login.state)) return undefined;
     let alive = true;
     let timer = null;
     let failures = 0;
     const poll = async () => {
+      const sequence = readSequenceRef.current;
+      const actionSequence = loginActionSequenceRef.current;
+      const superseded = () => {
+        if (!alive) return true;
+        if (sequence === readSequenceRef.current && actionSequence === loginActionSequenceRef.current) return false;
+        // 同任务刷新不一定会重新建立轮询，跳过过期响应后仍需安排下一轮。
+        timer = setTimeout(poll, LOGIN_POLL_MS);
+        return true;
+      };
       try {
-        // If the start response was lost, recover the host job and account snapshot together.
         const value = await client.invoke({ op: login.jobId ? 'loginStatus' : 'read' });
-        if (!alive) return;
-        const next = normalizeLogin(login.jobId ? value : value.login);
+        if (superseded()) return;
         if (!login.jobId) {
           applySnapshot(value);
-          if (next.state === 'idle') setNotice({ ok: false, text: '连接已恢复，未检测到进行中的登录，请重新发起。' });
+          return;
         }
+        const next = normalizeLogin(value);
         failures = 0;
-        setLogin(next);
+        // 另一页面可能已经更换任务。阻止切换前的旧整页回包恢复原链接或取消按钮。
+        const replaced = next.jobId !== login.jobId;
+        if (replaced) invalidateLoginReads();
+        setLogin(previous => previous.jobId === login.jobId ? advanceLogin(previous, next) : previous);
+        // 轻量状态只带账号 ID。若新任务跨账号，补读账号卡片和绑定。
+        if (replaced && next.state !== 'success' && next.accountId && next.accountId !== login.accountId) void refresh();
         if (LOGIN_ACTIVE_STATES.includes(next.state)) timer = setTimeout(poll, LOGIN_POLL_MS);
-      } catch (error) {
-        if (!alive) return;
-        // A transport failure does not mean the host login stopped: retain cancellation and the write lock.
-        setLogin((previous) => ({ ...previous, message: `暂时无法查询登录进度：${describeError(error)}。将自动重试，${previous.jobId ? '仍可取消登录' : '同步状态后可取消登录'}。` }));
+      } catch {
+        if (superseded()) return;
+        // 进度查询失败不代表任务结束。保留原有阶段、操作保护及取消条件。
+        setLogin(previous => previous.jobId === login.jobId && LOGIN_ACTIVE_STATES.includes(previous.state)
+          ? { ...previous, disconnected: true } : previous);
         timer = setTimeout(poll, Math.min(10000, ++failures * 2000));
       }
     };
     timer = setTimeout(poll, LOGIN_POLL_MS);
     return () => { alive = false; if (timer) clearTimeout(timer); };
-  }, [client, login.jobId, login.state, applySnapshot]);
+  }, [client, login.jobId, login.accountId, login.state, login.pendingAction, manualRecovery, applySnapshot, invalidateLoginReads, refresh]);
 
   const refreshArkCliStatus = arkCliSetup.refresh;
   react.useEffect(() => {
@@ -2684,10 +2879,11 @@ function VolcengineProviderSection({ client }) {
   // 额度快照按「账号:套餐」存于 Host 中间层，这里只按当前选中账号取值。
   const quotaOf = (plan) => quotas[`${snapshot?.active?.[plan] ?? ''}:${plan}`]?.value;
   const loginActive = LOGIN_ACTIVE_STATES.includes(login.state);
+  const startFailed = notice?.failedStartJob === login.jobId;
   const planBusy = busy ?? (loginActive ? 'login-active' : null);
 
   const headerStatus = snapshot?.routingError ? '路由需要检查'
-    : loginActive ? '登录进行中'
+    : loginActive ? (login.jobId ? '登录进行中' : '正在同步登录状态')
       : loading && !snapshot ? '正在读取设置'
         : snapshot ? `${snapshot.accounts?.length ?? 0} 个账号 · 2 个套餐` : '等待连接';
   const onSettingsTabKey = (event) => {
@@ -2709,13 +2905,22 @@ function VolcengineProviderSection({ client }) {
         h('button', { type: 'button', style: style.btn, disabled: busyAccount || loading, onClick: () => { void refresh(); } }, loading ? '正在刷新状态…' : '刷新状态'))),
     loading && snapshot ? h(Notice, { role: 'status' }, '正在更新账号与套餐状态…') : null,
     busy ? h(Notice, { role: 'status' }, h('span', { 'aria-live': 'polite' }, busyMessage(busy))) : null,
-    loginActive ? h(Notice, { tone: 'warn', role: 'status' }, '登录期间暂不能修改账号与套餐，请完成登录或取消后继续。') : null,
+    login.replacedAction ? h(Notice, { tone: 'warn', role: 'status' }, replacedLoginActionText(login)) : null,
+    loginActive ? h(Notice, { tone: 'warn', role: 'status' },
+      login.jobId && login.lostStart ? (login.accountId
+        ? `当前任务属于本地账号（${login.accountId}），不是本次选择的账号（${login.lostStart.accountId}）。`
+        : '当前任务未标明账号，请先核对登录身份。') : null,
+      loginProgressText(login),
+      login.disconnected ? '暂时无法查询登录进度，将自动重试。' : null)
+      : login.lostStart && !startFailed ? h(Notice, { tone: 'warn', role: 'status' }, loginRecoveryText(login, snapshot.accounts)) : null,
     loadError ? h(Notice, { tone: 'error', role: 'alert', action: h('button', { type: 'button', style: style.btn, disabled: busyAccount || loading, onClick: () => { void refresh(); } }, '重试读取状态') }, `读取状态失败：${loadError}`) : null,
     snapshot?.routingError ? h(Notice, {
       tone: 'error', role: 'alert',
       action: h('button', { type: 'button', style: style.btn, disabled: busyAccount, onClick: () => { void copyDiagnostics(routingDiagnostics()); } }, '复制诊断')
     }, describeError(snapshot.routingError)) : null,
-    notice
+    notice && (notice.failedStartJob === undefined || startFailed)
+      && (!notice.activeJobId || (notice.activeJobId === login.jobId && loginActive))
+      && (!notice.codeJobId || (notice.codeJobId === login.jobId && login.state === 'waiting' && !login.pendingAction))
       ? h(Notice, {
         tone: notice.ok ? 'success' : 'error', role: notice.ok ? 'status' : 'alert',
         action: (notice.refresh || notice.copyText)
@@ -2877,10 +3082,17 @@ export function apply(ctx) {
     throw new Error('火山方舟远端服务未就绪，请稍后重试。');
   };
 
+  const checkConnection = request => {
+    if ((request.op === 'startLogin' || request.op === 'submitLoginCode') && !canSendAccountCredentials()) throw new LoginConnectionError(LOGIN_CONNECTION_HINT);
+    if (request.op === 'saveAccount' && request.secrets && !canSendAccountCredentials()) throw new Error(KEY_CONNECTION_HINT);
+  };
+
   /** 唯一的数据出口：调用远端并把 {ok,value|error} 规整成值或异常。 */
   const invoke = async (request) => {
-    if (request.op === 'saveAccount' && request.secrets && !canSendAccountCredentials()) throw new Error('请使用本机回环地址或 HTTPS 填写密钥。');
+    checkConnection(request);
     const service = await resolveService();
+    // 等待远端就绪时传输可能已改变；发送前复核，不影响读取或取消。
+    checkConnection(request);
     const result = await service.invoke(request);
     if (!result || typeof result !== 'object') throw new Error('远端返回了无法识别的响应。');
     if (result.ok) return result.value;

@@ -93,13 +93,13 @@ function createMiniReact() {
     return { type, props: next };
   }
 
-  // 按路径复用实例：同一路径在多次渲染之间保持同一份 hook 状态。
+  // 按路径和 key 复用实例，任务切换时创建新的授权码表单。
   function render(element, path = '') {
     if (element === null || element === undefined || typeof element === 'boolean') return null;
     if (typeof element === 'string' || typeof element === 'number') return element;
     if (Array.isArray(element)) return element.map((child, index) => render(child, `${path}.${index}`));
     if (typeof element.type === 'function') {
-      const instance = instanceOf(path);
+      const instance = instanceOf(element.props.key == null ? path : `${path}:${element.props.key}`);
       instance.index = 0;
       const previous = current;
       current = instance;
@@ -691,6 +691,8 @@ test('远程 HTTP、外部 base 和未知传输禁止填写和提交密钥', asy
       assert.ok(harness.inputs().filter(node => node.props.type === 'password').every(field => field.props.disabled));
       assert.match(harness.joined(), /请使用本机回环地址或 HTTPS/);
       await assert.rejects(harness.registered.props.client.invoke({ op: 'saveAccount', secrets: { 'agent-plan': 'FAKE-KEY' } }), /本机回环地址或 HTTPS/);
+      await assert.rejects(harness.registered.props.client.invoke({ op: 'submitLoginCode', jobId: 'fixture', code: 'FAKE-CODE' }), /本机回环地址或 HTTPS/);
+      assert.ok(!harness.backend.calls.some(request => request.op === 'submitLoginCode'));
       assert.ok(!harness.backend.calls.some(request => request.secrets));
     } finally { harness.dispose(); }
   }
@@ -705,6 +707,67 @@ test('同源 HTTPS 与自有 DSH 桌面桥允许保存密钥', async () => {
     try { assert.equal(harness.registered.props.client.canSendCredentials(), true); }
     finally { harness.dispose(); }
   }
+});
+
+test('登录确认分清跨设备、授权码用途和不可取消的保存阶段', async t => {
+  const h = createHarness(); t.after(() => h.dispose()); await h.flush();
+  await h.click('网页登录');
+  const text = h.joined();
+  assert.match(text, /任意设备.*官方.*链接/);
+  assert.match(text, /回到.*设置页提交授权码/);
+  assert.match(text, /不会自动打开浏览器或读取官方网页/);
+  assert.match(text, /提交时.*校验授权码格式.*官方 CLI/);
+  assert.match(text, /不保存授权码.*不.*写入日志/);
+  assert.match(text, /保存身份.*不能取消/);
+  assert.doesNotMatch(text, /不读取网页或授权码内容/);
+});
+
+test('受限连接对发起、密钥和授权码给出一致的连接条件，不发送登录请求', async t => {
+  const h = createHarness({ credentialsUrl: 'https://example.test/', credentialsBase: 'https://other.test/' });
+  t.after(() => h.dispose()); await h.flush();
+  assert.equal(h.buttonByText('网页登录').props.disabled, true);
+  assert.match(h.joined(), /同源.*受信任的 DSH 桌面桥/);
+  const client = h.registered.props.client;
+  for (const request of [{ op: 'startLogin' }, { op: 'submitLoginCode', code: 'fixture-code' }, { op: 'saveAccount', secrets: {} }]) {
+    await assert.rejects(client.invoke(request), /同源.*受信任的 DSH 桌面桥/);
+    assert.equal(h.backend.calls.some(c => c.op === request.op), false);
+  }
+});
+
+test('同源 HTTPS 使用自定义传输时，页面和发送前检查都说明限制', async t => {
+  for (const transport of [{ fetch() {} }, { rpc() {} }]) {
+    const h = createHarness({ credentialsUrl: 'https://example.test/', carrier: { __DSH_TRANSPORT__: transport } });
+    t.after(() => h.dispose()); await h.flush();
+    await h.click('账号与登录');
+    assert.equal(h.buttonByText('网页登录').props.disabled, true);
+    const hint = /不支持自定义 fetch 或 rpc 传输/;
+    assert.match(h.joined(), hint);
+    for (const op of ['startLogin', 'submitLoginCode', 'saveAccount']) {
+      await assert.rejects(h.registered.props.client.invoke(op === 'saveAccount' ? { op, secrets: {} } : { op }), hint);
+      assert.equal(h.backend.calls.some(call => call.op === op), false);
+    }
+  }
+});
+
+test('打开确认框后连接切换，不能先创建新账号或启动登录', async t => {
+  const transport = {};
+  const h = createHarness({ carrier: { __DSH_TRANSPORT__: transport } });
+  t.after(() => h.dispose()); await h.flush();
+  await h.click('登录其他账号');
+  transport.rpc = () => {};
+  await h.click('确认并生成登录链接');
+  assert.equal(h.backend.calls.some(c => ['startLogin', 'saveAccount'].includes(c.op)), false);
+  assert.doesNotMatch(h.joined(), /粘贴.*授权码|确认并生成登录链接/);
+});
+
+test('等待远端服务时连接改变，发送授权码前必须重新校验', async t => {
+  const transport = {};
+  const h = createHarness({ carrier: { __DSH_TRANSPORT__: transport }, provideService: false, serviceAfterPolls: 2 });
+  t.after(() => h.dispose());
+  const pending = h.registered.props.client.invoke({ op: 'submitLoginCode', jobId: 'fixture', code: 'fixture-code' });
+  transport.fetch = () => {};
+  await assert.rejects(pending, /同源/);
+  assert.equal(h.backend.calls.some(c => c.op === 'submitLoginCode'), false);
 });
 
 test('重读其他页面轮换的引用后，不允许旧编辑草稿覆盖新引用', async () => {
@@ -982,7 +1045,9 @@ test('登录启动冲突会同步状态，下一次登录使用最新 revision',
   await h.click('网页登录'); await h.click('确认并生成登录链接');
   assert.equal(h.backend.login.state, 'idle');
   assert.match(h.joined(), /别处被改动/);
-  await h.click('网页登录'); await h.click('确认并生成登录链接');
+  await h.click('网页登录');
+  assert.doesNotMatch(h.joined(), /连接已恢复|未检测到进行中的登录/);
+  await h.click('确认并生成登录链接');
   assert.equal(h.backend.login.state, 'launching');
 });
 
@@ -999,7 +1064,363 @@ test('登录启动响应丢失时读回正在运行的任务，不误报失败�
   assert.doesNotMatch(h.joined(), /启动登录失败/);
   assert.ok(h.buttonByText('取消登录'));
   assert.equal(backend.calls.filter(c => c.op === 'startLogin').length, 1);
+  await h.click('取消登录');
+  assert.match(h.joined(), /登录已取消/);
+  assert.doesNotMatch(h.joined(), /检测到登录仍在进行/);
 });
+
+test('启动前的刷新迟到，不能覆盖新任务或解锁账号编辑', async t => {
+  const h = createHarness(); t.after(() => h.dispose()); await h.flush();
+  const handle = h.backend.handle.bind(h.backend);
+  let release;
+  h.backend.handle = request => {
+    const result = handle(request);
+    if (request.op !== 'read') return result;
+    return new Promise(resolve => { release = () => resolve(result); });
+  };
+  await h.click('刷新状态');
+  await h.click('网页登录'); await h.click('确认并生成登录链接');
+  assert.ok(h.buttonByText('取消登录'));
+  release(); await h.flush();
+  assert.equal(h.buttonByText('编辑').props.disabled, true);
+  assert.equal(h.buttonByText('取消登录').props.disabled, false);
+  assert.equal(h.buttonByText('刷新状态').props.disabled, false);
+  await h.click('取消登录');
+  assert.equal(h.backend.login.state, 'cancelled');
+});
+
+test('创建本地账号失败且补读确认未创建，不提示在不存在的账号上重试', async t => {
+  const backend = new FakeBackend(); backend.accounts = []; backend.active = { 'agent-plan': null, 'coding-plan': null };
+  const handle = backend.handle.bind(backend);
+  backend.handle = request => request.op === 'saveAccount' ? { ok: false, error: '模拟写入失败' } : handle(request);
+  const h = createHarness({ backend }); t.after(() => h.dispose()); await h.flush();
+  await h.click('网页登录'); await h.click('确认并生成登录链接');
+  assert.equal(backend.calls.some(c => c.op === 'startLogin'), false);
+  assert.equal(backend.accounts.length, 0);
+  assert.doesNotMatch(h.joined(), /已创建的本地账号|在该账号上重试/);
+  assert.match(h.joined(), /未创建本地账号/);
+});
+
+test('启动响应丢失后补读到同账号的新终态，不叠加启动失败诊断', async t => {
+  const backend = new FakeBackend(); const handle = backend.handle.bind(backend);
+  backend.handle = request => {
+    const result = handle(request);
+    if (request.op !== 'startLogin') return result;
+    backend.login = { ...backend.login, state: 'cancelled', message: '已在其他页面取消' };
+    return { ok: false, error: '启动响应丢失' };
+  };
+  const h = createHarness({ backend }); t.after(() => h.dispose()); await h.flush();
+  await h.click('网页登录'); await h.click('确认并生成登录链接');
+  assert.match(h.joined(), /已在其他页面取消/);
+  assert.doesNotMatch(h.joined(), /启动登录失败|已恢复进度/);
+});
+
+// 模拟启动回包和紧随其后的整页补读丢失；之后由测试控制 Host 当前任务。
+async function interruptLoginStart(t, { backend = new FakeBackend(), create = false, incomplete = false } = {}) {
+  const h = createHarness({ backend }); t.after(() => h.dispose()); await h.flush();
+  const handle = backend.handle.bind(backend);
+  let lost = false;
+  backend.handle = request => {
+    if (request.op === 'startLogin') {
+      lost = true;
+      return { ok: false, error: '启动回包丢失' };
+    }
+    if (lost && request.op === 'read') {
+      lost = false;
+      if (incomplete) return { ok: true, value: { ...backend.readShape(), login: null } };
+      return { ok: false, error: '无法补读' };
+    }
+    return handle(request);
+  };
+  await h.click(create ? '登录其他账号' : '网页登录');
+  await h.click('确认并生成登录链接');
+  assert.match(h.joined(), /启动结果暂无法确认/);
+  assert.equal(h.buttonByText('编辑').props.disabled, true);
+  return h;
+}
+
+test('启动失联后补读缺少登录状态不能解锁，手动同步到活动任务后才能取消', async t => {
+  const h = await interruptLoginStart(t, { incomplete: true });
+  assert.doesNotMatch(h.joined(), /启动登录失败|未检测到进行中的登录/);
+  assert.equal(h.accountSelect().props.disabled, true);
+  h.backend.login = { jobId: 'recovered', state: 'launching', accountId: 'default' };
+  await h.click('刷新状态');
+  assert.equal(h.buttonByText('取消登录').props.disabled, false);
+  await h.click('取消登录');
+  assert.equal(h.backend.calls.find(call => call.op === 'cancelLogin').jobId, 'recovered');
+});
+
+test('启动失联后手动确认无任务，引导在已创建的账号重试，发现新任务后撤销提示', async t => {
+  const h = await interruptLoginStart(t, { create: true });
+  await h.click('刷新状态');
+  assert.match(h.joined(), /未检测到进行中的登录.*account-1.*重试/);
+  assert.equal(h.buttonByText('编辑').props.disabled, false);
+  assert.equal(h.backend.calls.filter(call => call.op === 'saveAccount').length, 1);
+  await h.click('网页登录');
+  assert.doesNotMatch(h.joined(), /未检测到进行中的登录|account-1.*上重试/);
+  await h.click('取消');
+  h.backend.login = { jobId: 'other', accountId: 'default', state: 'launching' };
+  await h.click('刷新状态');
+  assert.doesNotMatch(h.joined(), /未检测到进行中的登录|重新发起|账号上重试/);
+  assert.equal(h.buttonByText('编辑').props.disabled, true);
+});
+
+test('启动失联读回上次成功不当成本次结果，再刷新仍能区分同账号的新终态', async t => {
+  const backend = new FakeBackend();
+  backend.login = { jobId: 'past', accountId: 'default', state: 'success', message: '旧任务已保存' };
+  const h = await interruptLoginStart(t, { backend });
+  for (let i = 0; i < 2; i++) {
+    await h.click('刷新状态');
+    assert.doesNotMatch(h.joined(), /登录成功|旧任务已保存|启动结果暂无法确认/);
+    assert.match(h.joined(), /上次登录.*本次.*核对/);
+    assert.equal(h.buttonByText('编辑').props.disabled, false);
+  }
+  backend.login = { jobId: 'current', accountId: 'default', state: 'success', message: '新任务已保存' };
+  await h.click('刷新状态');
+  assert.match(h.joined(), /登录成功.*新任务已保存/);
+  assert.doesNotMatch(h.joined(), /上次登录|未检测到进行中的登录/);
+});
+
+test('启动失联读到另一个账号的终态时区分本次目标，不能把它当成本次成功', async t => {
+  const h = await interruptLoginStart(t, { create: true });
+  h.backend.login = { jobId: 'elsewhere', accountId: 'default', state: 'success' };
+  await h.click('刷新状态');
+  assert.match(h.joined(), /其他账号.*account-1.*核对/);
+  assert.equal(h.buttonByText('编辑').props.disabled, false);
+  assert.equal(h.backend.calls.some(call => call.op === 'cancelLogin'), false);
+});
+
+for (const immediate of [true, false]) {
+  test(`启动失联${immediate ? '首次补读' : '后续刷新'}遇到其他账号活动任务，标明目标且只操作当前任务`, async t => {
+    const other = { jobId: 'other', accountId: 'default', state: 'waiting', url: 'https://ark.volcengine.com/arkcli/login' };
+    const backend = new FakeBackend();
+    let h;
+    if (immediate) {
+      const handle = backend.handle.bind(backend);
+      backend.handle = request => {
+        if (request.op !== 'startLogin') return handle(request);
+        backend.login = other;
+        return { ok: false, error: '已有登录正在进行' };
+      };
+      h = createHarness({ backend }); t.after(() => h.dispose()); await h.flush();
+      await h.click('登录其他账号'); await h.click('确认并生成登录链接');
+    } else {
+      h = await interruptLoginStart(t, { backend, create: true });
+      backend.login = other;
+      await h.click('刷新状态');
+    }
+    for (const state of ['waiting', 'verifying']) {
+      assert.match(h.joined(), /当前任务属于.*default.*不是.*account-1/);
+      assert.doesNotMatch(h.joined(), /已恢复进度|未检测到进行中的登录|启动登录失败/);
+      assert.equal(h.buttonByText('编辑').props.disabled, true);
+      assert.equal(h.anchors().length, state === 'waiting' ? 1 : 0);
+      backend.login = { ...other, state: 'verifying', url: null };
+      await h.click('刷新状态');
+    }
+    await h.click('取消登录');
+    assert.equal(backend.calls.find(call => call.op === 'cancelLogin').jobId, 'other');
+    assert.match(h.joined(), /其他账号.*account-1.*核对/);
+    assert.doesNotMatch(h.joined(), /当前任务属于/);
+  });
+}
+
+test('创建账号的响应已有其他账号在登录，保留新账号且不重复启动或隐藏当前任务', async t => {
+  const backend = new FakeBackend();
+  const handle = backend.handle.bind(backend);
+  backend.handle = request => {
+    if (request.op === 'saveAccount') {
+      backend.login = { jobId: 'active', accountId: 'default', state: 'waiting', url: 'https://ark.volcengine.com/arkcli/login' };
+    }
+    if (request.op === 'startLogin') {
+      backend.calls.push(request);
+      return { ok: false, error: '已有登录正在进行' };
+    }
+    return handle(request);
+  };
+  const h = createHarness({ backend }); t.after(() => h.dispose()); await h.flush();
+  await h.click('登录其他账号'); await h.click('确认并生成登录链接');
+  assert.equal(backend.accounts[1].id, 'account-1');
+  assert.equal(backend.calls.some(call => call.op === 'startLogin'), false);
+  assert.match(h.joined(), /当前任务属于.*default.*不是.*account-1/);
+  assert.equal(h.anchors().length, 1);
+  assert.equal(h.buttonByText('编辑').props.disabled, true);
+  await h.click('取消登录');
+  assert.equal(backend.calls.find(call => call.op === 'cancelLogin').jobId, 'active');
+  assert.equal(h.buttonByText('编辑').props.disabled, false);
+});
+
+test('启动失联后手动读回同账号新终态，不再提示重试或等待同步', async t => {
+  const h = await interruptLoginStart(t);
+  h.backend.login = { jobId: 'finished', accountId: 'default', state: 'cancelled', message: '另一页面已取消本次登录' };
+  await h.click('刷新状态');
+  assert.match(h.joined(), /另一页面已取消本次登录/);
+  assert.doesNotMatch(h.joined(), /上次登录|启动结果暂无法确认|未检测到进行中的登录/);
+});
+
+test('失联后整页同步遇到残缺的账号快照或矛盾的任务标识，保留保护并允许再次读取', async t => {
+  const h = await interruptLoginStart(t);
+  const handle = h.backend.handle.bind(h.backend);
+  for (const patch of [
+    { accounts: {} }, { accounts: undefined }, { revision: null },
+    { login: { jobId: 'not-idle', state: 'idle' } }, { login: { jobId: '   ', state: 'waiting' } }
+  ]) {
+    h.backend.handle = request => request.op === 'read'
+      ? { ok: true, value: { ...h.backend.readShape(), ...patch } } : handle(request);
+    await h.click('刷新状态');
+    assert.match(h.joined(), /读取状态失败/);
+    assert.match(h.joined(), /启动结果暂无法确认/);
+    assert.equal(h.buttonByText('编辑').props.disabled, true);
+    assert.equal(h.buttonByText('刷新状态').props.disabled, false);
+  }
+  h.backend.handle = handle;
+  await h.click('重试读取状态');
+  assert.match(h.joined(), /未检测到进行中的登录/);
+  assert.equal(h.buttonByText('编辑').props.disabled, false);
+});
+
+test('创建本地账号后启动失联，恢复时该账号已删除则不建议在不存在的账号上重试', async t => {
+  const h = await interruptLoginStart(t, { create: true });
+  h.backend.accounts = h.backend.accounts.filter(account => account.id !== 'account-1');
+  await h.click('刷新状态');
+  assert.match(h.joined(), /未检测到进行中的登录.*重新选择账号/);
+  assert.doesNotMatch(h.joined(), /account-1|在该账号上重试/);
+});
+
+// 在发起时固定响应内容，按指定时序交付，模拟整页读取比轻量进度查询更慢。
+function holdSnapshotReads(backend) {
+  const handle = backend.handle.bind(backend);
+  const reads = [];
+  backend.handle = request => {
+    const result = handle(request);
+    if (request.op !== 'read') return result;
+    return new Promise(resolve => reads.push(() => resolve(result)));
+  };
+  return reads;
+}
+
+test('失联自动补读的旧空闲快照不能抢先解锁或作废稍后发起的手动刷新', async t => {
+  const h = await interruptLoginStart(t);
+  const reads = holdSnapshotReads(h.backend);
+  await tick(1100); await h.flush();
+  assert.equal(reads.length, 1);
+  h.backend.login = { jobId: 'newer', accountId: 'default', state: 'launching' };
+  await h.click('刷新状态');
+  assert.equal(reads.length, 2);
+  reads[0](); await h.flush();
+  assert.equal(h.buttonByText('编辑').props.disabled, true, '新读取尚未确认，旧空闲响应不能解除保护');
+  assert.doesNotMatch(h.joined(), /未检测到进行中的登录/);
+  reads[1](); await h.flush();
+  assert.equal(h.buttonByText('取消登录').props.disabled, false);
+  assert.equal(h.buttonByText('刷新状态').props.disabled, false);
+  await h.click('取消登录');
+  assert.equal(h.backend.calls.find(call => call.op === 'cancelLogin').jobId, 'newer');
+});
+
+test('轮询发现另一登录任务正在保存时，迟到的整页快照不能恢复旧链接和取消入口', async t => {
+  const backend = new FakeBackend();
+  backend.login = { jobId: 'a', state: 'waiting', accountId: 'default', url: 'https://ark.volcengine.com/arkcli/login' };
+  const h = createHarness({ backend }); t.after(() => h.dispose()); await h.flush();
+  const reads = holdSnapshotReads(backend);
+  await h.click('刷新状态');
+  backend.login = { jobId: 'b', state: 'verifying', accountId: 'default', committing: true };
+  await tick(1100); await h.flush();
+  assert.match(h.joined(), /正在保存已核验的身份/);
+  reads[0](); await h.flush();
+  assert.equal(h.buttonByText('取消登录'), undefined);
+  assert.equal(h.buttonByText('提交授权码'), undefined);
+  assert.equal(h.anchors().length, 0);
+  assert.equal(h.buttonByText('编辑').props.disabled, true);
+  assert.match(h.joined(), /正在保存已核验的身份/);
+});
+
+test('跨任务的轮询先发后到，不能作废更新的整页刷新或中断后续轮询', async t => {
+  const backend = new FakeBackend();
+  backend.login = { jobId: 'a', state: 'waiting', accountId: 'default' };
+  const h = createHarness({ backend }); t.after(() => h.dispose()); await h.flush();
+  const handle = backend.handle.bind(backend);
+  let releasePoll;
+  backend.handle = request => {
+    const result = handle(request);
+    if (request.op !== 'loginStatus' || releasePoll) return result;
+    return new Promise(resolve => { releasePoll = () => resolve(result); });
+  };
+  const reads = holdSnapshotReads(backend);
+  backend.login = { jobId: 'b', state: 'cancelled', accountId: 'default' };
+  await tick(1100); await h.flush();
+  backend.login = { jobId: 'c', state: 'launching', accountId: 'default' };
+  await h.click('刷新状态');
+  releasePoll(); await h.flush();
+  assert.equal(h.buttonByText('编辑').props.disabled, true);
+  assert.doesNotMatch(h.joined(), /登录已取消/);
+  reads[0](); await h.flush();
+  assert.equal(h.buttonByText('取消登录').props.disabled, false);
+  backend.login = { ...backend.login, state: 'verifying', committing: true };
+  await tick(1100); await h.flush();
+  assert.match(h.joined(), /正在保存已核验的身份/);
+});
+
+test('旧轮询报错晚于同任务手动同步，不能重新显示失联提示', async t => {
+  const backend = new FakeBackend();
+  backend.login = { jobId: 'current', accountId: 'default', state: 'verifying' };
+  const handle = backend.handle.bind(backend);
+  let release;
+  backend.handle = request => request.op === 'loginStatus' && !release
+    ? new Promise(resolve => { release = () => resolve({ ok: false, error: '旧查询网络错误' }); })
+    : handle(request);
+  const h = createHarness({ backend }); t.after(() => h.dispose()); await h.flush();
+  await tick(1100); await h.flush();
+  backend.login.committing = true;
+  await h.click('刷新状态');
+  release(); await h.flush();
+  assert.doesNotMatch(h.joined(), /暂时无法查询登录进度/);
+  assert.equal(h.buttonByText('取消登录'), undefined);
+  backend.login = { ...backend.login, state: 'error', committing: false, message: '保存未完成' };
+  await tick(1100); await h.flush();
+  assert.match(h.joined(), /保存未完成/);
+});
+
+test('启动回包丢失但首次补读只见上次成功，不能同时显示启动失败和上次成功', async t => {
+  const backend = new FakeBackend();
+  backend.login = { jobId: 'prior', accountId: 'default', state: 'success', message: '旧身份已保存' };
+  const handle = backend.handle.bind(backend);
+  backend.handle = request => request.op === 'startLogin' ? { ok: false, error: '模拟启动错误' } : handle(request);
+  const h = createHarness({ backend }); t.after(() => h.dispose()); await h.flush();
+  await h.click('网页登录'); await h.click('确认并生成登录链接');
+  assert.match(h.joined(), /启动登录失败.*模拟启动错误/);
+  assert.doesNotMatch(h.joined(), /登录成功|旧身份已保存/);
+  const retry = h.buttons().find(button => button.props.children === '刷新');
+  assert.equal(retry.props.disabled, false);
+  retry.props.onClick(); await h.flush();
+  assert.doesNotMatch(h.joined(), /登录成功|旧身份已保存/);
+  backend.login = { jobId: 'elsewhere', accountId: 'default', state: 'launching' };
+  await h.click('刷新状态');
+  assert.doesNotMatch(h.joined(), /启动登录失败|原账号上重试/);
+  assert.equal(h.buttonByText('取消登录').props.disabled, false);
+});
+
+for (const [kind, response] of [
+  ['空闲', { jobId: null, state: 'idle' }],
+  ['其他账号', { jobId: 'foreign', state: 'launching', accountId: 'another' }],
+  ['旧任务', { jobId: 'past', state: 'cancelled', accountId: 'default' }]
+]) {
+  test(`启动回包是${kind}而非本次任务时整页补读，不误解锁或操作错误任务`, async t => {
+    const backend = new FakeBackend();
+    backend.login = { jobId: 'past', accountId: 'default', state: 'cancelled' };
+    const handle = backend.handle.bind(backend);
+    backend.handle = request => {
+      const result = handle(request);
+      return request.op === 'startLogin' ? { ok: true, value: response } : result;
+    };
+    const h = createHarness({ backend }); t.after(() => h.dispose()); await h.flush();
+    await h.click('网页登录'); await h.click('确认并生成登录链接');
+    assert.match(h.joined(), /检测到登录仍在进行/);
+    assert.equal(backend.calls.filter(call => call.op === 'read').length, 2);
+    assert.equal(h.buttonByText('编辑').props.disabled, true);
+    assert.doesNotMatch(h.joined(), /登录成功|启动登录失败/);
+    await h.click('取消登录');
+    assert.equal(backend.calls.find(call => call.op === 'cancelLogin').jobId, 'job-1');
+  });
+}
 
 for (const hostStarted of [true, false]) {
   test(`启动及补读同时断网时保护状态，恢复后收敛到 Host ${hostStarted ? '进行中' : '无任务'}`, async t => {
@@ -1020,10 +1441,12 @@ for (const hostStarted of [true, false]) {
     assert.doesNotMatch(h.joined(), /启动登录失败/);
     assert.equal(h.buttonByText('编辑').props.disabled, true);
     assert.equal(h.buttonByText('同步状态后可取消登录').props.disabled, true);
+    assert.doesNotMatch(h.joined(), /请完成登录或取消后继续|正在生成官方登录链接|登录进行中/);
     await tick(1100); await h.flush();
     assert.equal(h.buttonByText('编辑').props.disabled, true, '补读再次失败仍须保持保护');
     disconnected = false;
     await tick(2100); await h.flush();
+    assert.doesNotMatch(h.joined(), /读取状态失败|启动结果暂无法确认/);
     if (hostStarted) {
       assert.equal(h.buttonByText('取消登录').props.disabled, false);
       assert.equal(h.buttonByText('编辑').props.disabled, true);
@@ -1031,6 +1454,10 @@ for (const hostStarted of [true, false]) {
       assert.equal(backend.login.state, 'cancelled');
     } else assert.match(h.joined(), /未检测到进行中的登录/);
     assert.equal(h.buttonByText('编辑').props.disabled, false);
+    backend.login = { jobId: 'new', accountId: 'default', state: 'launching' };
+    await h.click('刷新状态');
+    assert.doesNotMatch(h.joined(), /未检测到进行中的登录|请重新发起/);
+    assert.equal(h.buttonByText('编辑').props.disabled, true);
   });
 }
 
@@ -1266,6 +1693,50 @@ test('冷启动没有快照时补一次采集，随后由中间层接管', async
   assert.ok(backend.calls.some(call => call.op === 'snapshots'), '先读中间层再决定是否补采');
   await h.flush();
   assert.equal(quotaCalls().length, 2, '已经有快照后不再补采');
+});
+
+test('停用套餐不冷启动补采也不承诺自动刷新，仍允许手动查询', async t => {
+  const backend = new FakeBackend();
+  backend.enabled = { 'agent-plan': false, 'coding-plan': false };
+  delete backend.quotas['default:agent-plan'];
+  const h = createHarness({ backend }); t.after(() => h.dispose());
+  await h.flush();
+  assert.equal(backend.calls.filter(call => call.op === 'quota').length, 0);
+  assert.doesNotMatch(h.joined(), /后台会定期刷新|后台正在采集额度|等待自动刷新/);
+  assert.match(h.joined(), /已停用，额度不再自动刷新/);
+  await h.click('刷新额度');
+  const calls = backend.calls.filter(call => call.op === 'quota');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].force, true);
+  assert.doesNotMatch(h.joined(), /后台会定期刷新/);
+});
+
+test('读取快照失败时不把传输异常当成冷启动补采', async t => {
+  const backend = new FakeBackend();
+  const handle = backend.handle.bind(backend);
+  backend.handle = req => req.op === 'snapshots' ? { ok: false, error: new Error('offline') } : handle(req);
+  const h = createHarness({ backend }); t.after(() => h.dispose());
+  await h.flush();
+  assert.equal(backend.calls.filter(call => call.op === 'quota').length, 0);
+  assert.ok(h.quotaBars().length);
+});
+
+test('刷新设置不重新启动账号页的 ArkCli 安装轮询', async t => {
+  const backend = new FakeBackend();
+  const handle = backend.handle.bind(backend);
+  let checks = 0;
+  backend.handle = req => {
+    if (req.op !== 'arkCliStatus') return handle(req);
+    checks++;
+    return { ok: true, value: { state: 'installing', platform: 'linux-arm64', version: '1.0.48' } };
+  };
+  const h = createHarness({ backend }); t.after(() => h.dispose());
+  await h.flush();
+  await h.click('账号与登录');
+  assert.equal(checks, 1);
+  await h.click('刷新状态');
+  assert.equal(checks, 1);
+  assert.match(h.joined(), /正在下载并校验 ArkCli/);
 });
 
 test('额度自动轮询：只读中间层、后台更新后自动刷新、隐藏时暂停、卸载回收', async t => {
@@ -1566,6 +2037,411 @@ test('到期元数据缺失或凭据引用账号不显示到期提示', async ()
   references.dispose();
 });
 
+test('不安全连接不提供授权码输入，仍可取消正在等待的登录', async t => {
+  const backend = new FakeBackend();
+  backend.login = { jobId: 'job-1', accountId: 'default', state: 'waiting', message: '请把授权码粘贴到下方提交', url: 'https://signin.volcengine.com/authorize/volc?state=fixture' };
+  const h = createHarness({ backend, credentialsUrl: 'http://192.0.2.3/' }); t.after(() => h.dispose());
+  await h.flush();
+  assert.match(h.joined(), /本机回环地址或 HTTPS.*授权码/);
+  assert.doesNotMatch(h.joined(), /粘贴页面显示的授权码|粘贴到下方提交/);
+  assert.equal(h.anchors().some(node => node.props.href === backend.login.url), false);
+  assert.equal(h.inputs().some(node => node.props.placeholder === '授权码'), false);
+  assert.equal(h.buttonByText('提交授权码'), undefined);
+  await h.click('取消登录');
+  assert.equal(backend.login.state, 'cancelled');
+});
+
+test('点击提交前连接变为受限，提示未发送而不是提交结果未知，仍可取消', async t => {
+  const backend = new FakeBackend();
+  backend.login = { jobId: 'restricted', state: 'waiting', url: 'https://signin.volcengine.com/authorize/volc?state=fixture' };
+  const transport = {};
+  const h = createHarness({ backend, carrier: { __DSH_TRANSPORT__: transport } });
+  t.after(() => h.dispose()); await h.flush();
+  const input = h.inputs().find(node => node.props.placeholder === '授权码');
+  input.props.ref.current = { value: 'FIXTURE-NOT-SENT' };
+  input.props.onChange({ target: input.props.ref.current }); await h.flush();
+  transport.rpc = () => {};
+  await h.click('提交授权码');
+  assert.equal(backend.calls.some(call => call.op === 'submitLoginCode'), false);
+  assert.match(h.joined(), /授权码未发送/);
+  assert.match(h.joined(), /同一个 DSH Host/);
+  assert.doesNotMatch(h.joined(), /提交结果未确认|FIXTURE-NOT-SENT/);
+  assert.equal(h.buttonByText('提交授权码'), undefined);
+  await h.click('取消登录');
+  assert.equal(backend.login.state, 'cancelled');
+  assert.doesNotMatch(h.joined(), /授权码未发送/);
+});
+
+test('专用 CLI 就绪不等于当前连接可登录，正常连接仍可继续', async t => {
+  for (const [url, trusted] of [['http://192.0.2.3/', false], ['http://localhost/', true], ['http://[::1]/', true]]) {
+    const backend = new FakeBackend();
+    const handle = backend.handle.bind(backend);
+    backend.handle = request => request.op === 'arkCliStatus'
+      ? { ok: true, value: { state: 'ready', platform: 'linux-arm64', source: 'managed', version: '1.0.70' } } : handle(request);
+    const h = createHarness({ backend, credentialsUrl: url }); t.after(() => h.dispose()); await h.flush();
+    await h.click('账号与登录');
+    assert.match(h.joined(), /ArkCli 1\.0\.70 已安装/);
+    assert.equal(h.joined().includes('可开始网页登录'), trusted);
+    assert.equal(h.buttonByText('网页登录').props.disabled, !trusted);
+  }
+});
+
+test('保存结果未确认不显示登录失败或已取消，提示刷新核对', async t => {
+  const backend = new FakeBackend();
+  backend.login = { jobId: 'save-error', state: 'error', errorKind: 'binding-save-unconfirmed', message: '保存结果未确认，请刷新状态核对绑定。' };
+  const h = createHarness({ backend }); t.after(() => h.dispose()); await h.flush();
+  assert.match(h.joined(), /保存结果未确认.*刷新状态/);
+  assert.doesNotMatch(h.joined(), /登录失败|已取消|登录成功/);
+});
+
+test('无效官方链接提示先取消当前任务，不能同时指引粘贴或直接重新发起', async t => {
+  const backend = new FakeBackend();
+  backend.login = { jobId: 'bad-link', state: 'waiting', url: 'https://other.test/', message: '把授权码粘贴到下方提交' };
+  const h = createHarness({ backend }); t.after(() => h.dispose()); await h.flush();
+  assert.equal(h.anchors().length, 0);
+  assert.equal(h.buttonByText('提交授权码'), undefined);
+  assert.doesNotMatch(h.joined(), /粘贴|请重新发起登录/);
+  assert.match(h.joined(), /安全校验.*取消.*重新/);
+  await h.click('取消登录');
+  assert.equal(h.buttonByText('网页登录').props.disabled, false);
+});
+
+test('取消回包丢失不误报失败，刷新到保存中或终态时撤销过时提示', async t => {
+  const backend = new FakeBackend();
+  backend.login = { jobId: 'cancel-pending', state: 'verifying', accountId: 'default' };
+  const handle = backend.handle.bind(backend);
+  backend.handle = request => request.op === 'cancelLogin' ? { ok: false, error: new Error('fixture-transport') } : handle(request);
+  const h = createHarness({ backend }); t.after(() => h.dispose()); await h.flush();
+  await h.click('取消登录');
+  assert.match(h.joined(), /取消结果未确认/);
+  assert.doesNotMatch(h.joined(), /取消登录失败|登录已取消|fixture-transport/);
+  backend.login.committing = true;
+  await h.click('刷新状态');
+  assert.doesNotMatch(h.joined(), /取消结果未确认/);
+  assert.equal(h.buttonByText('取消登录'), undefined);
+  assert.match(h.joined(), /正在保存.*不能取消/);
+  backend.login = { jobId: 'cancel-pending', state: 'success', accountId: 'default' };
+  await h.click('刷新状态');
+  assert.match(h.joined(), /登录成功/);
+  assert.doesNotMatch(h.joined(), /取消结果未确认|登录已取消/);
+});
+
+const actionLoginUrl = 'https://signin.volcengine.com/authorize/volc?state=fixture-action';
+
+async function setupLoginAction(t, backend = new FakeBackend()) {
+  backend.login = { jobId: 'action-a', accountId: 'default', state: 'waiting', url: actionLoginUrl };
+  const h = createHarness({ backend }); t.after(() => h.dispose()); await h.flush();
+  const input = h.inputs().find(node => node.props.placeholder === '授权码');
+  input.props.ref.current = { value: 'FIXTURE-ONLY-FOR-A' };
+  input.props.onChange({ target: input.props.ref.current }); await h.flush();
+  return h;
+}
+
+for (const [scenario, response] of [
+  ['空闲', { jobId: null, state: 'idle' }],
+  ['同任务仍在等待', { jobId: 'action-a', accountId: 'default', state: 'waiting', url: actionLoginUrl }],
+  ['其他任务', { jobId: 'action-b', accountId: 'other', state: 'verifying' }],
+  ['同任务不同账号', { jobId: 'action-a', accountId: 'other', state: 'verifying' }],
+  ['无法由提交立即产生的终态', { jobId: 'action-a', accountId: 'default', state: 'success' }]
+]) {
+  test(`提交回包为${scenario}时保留保护，直到重新确认本任务`, async t => {
+    const h = await setupLoginAction(t);
+    const handle = h.backend.handle.bind(h.backend);
+    h.backend.handle = request => request.op === 'submitLoginCode'
+      ? { ok: true, value: response } : handle(request);
+    await h.click('提交授权码');
+    assert.match(h.joined(), /授权码提交结果未确认/);
+    assert.doesNotMatch(h.joined(), /登录成功|登录已取消|FIXTURE-ONLY-FOR-A/);
+    assert.equal(h.buttonByText('编辑').props.disabled, true);
+    assert.equal(h.buttonByText('提交授权码').props.disabled, true);
+    assert.equal(h.buttonByText('取消登录').props.disabled, false);
+    await h.click('刷新状态');
+    assert.doesNotMatch(h.joined(), /提交结果未确认/);
+    assert.equal(h.buttonByText('提交授权码').props.disabled, false);
+  });
+}
+
+for (const [scenario, response] of [
+  ['空闲', { jobId: null, state: 'idle' }],
+  ['同任务仍可取消', { jobId: 'action-a', accountId: 'default', state: 'waiting', url: actionLoginUrl }],
+  ['其他任务已取消', { jobId: 'action-b', accountId: 'other', state: 'cancelled', message: '另一任务的取消记录' }],
+  ['同任务不同账号', { jobId: 'action-a', accountId: 'other', state: 'cancelled' }]
+]) {
+  test(`取消回包为${scenario}时不报已取消，也不开放原任务的授权码输入`, async t => {
+    const h = await setupLoginAction(t);
+    const handle = h.backend.handle.bind(h.backend);
+    h.backend.handle = request => request.op === 'cancelLogin'
+      ? { ok: true, value: response } : handle(request);
+    await h.click('取消登录');
+    assert.match(h.joined(), /取消结果未确认/);
+    assert.doesNotMatch(h.joined(), /登录已取消|另一任务的取消记录/);
+    assert.equal(h.buttonByText('编辑').props.disabled, true);
+    assert.equal(h.buttonByText('提交授权码').props.disabled, true);
+    assert.equal(h.buttonByText('取消登录').props.disabled, true);
+    h.backend.login = { ...h.backend.login, state: 'cancelled', url: null };
+    await h.click('刷新状态');
+    assert.match(h.joined(), /登录已取消/);
+    assert.doesNotMatch(h.joined(), /取消结果未确认/);
+    assert.equal(h.buttonByText('编辑').props.disabled, false);
+  });
+}
+
+test('Host 用任务 B 的状态应答取消 A，重新同步后仅操作 B 的新表单', async t => {
+  const h = await setupLoginAction(t);
+  const handle = h.backend.handle.bind(h.backend);
+  h.backend.accounts.push({ id: 'other', label: '另一方舟账号', authMode: 'references' });
+  const linkB = `${actionLoginUrl}-b`;
+  h.backend.handle = request => {
+    if (request.op === 'cancelLogin') {
+      h.backend.calls.push(request);
+      h.backend.login = { jobId: 'action-b', accountId: 'other', state: 'waiting', url: linkB };
+      return { ok: true, value: { ...h.backend.login } };
+    }
+    return handle(request);
+  };
+  await h.click('取消登录');
+  assert.match(h.joined(), /取消结果未确认/);
+  assert.equal(h.anchors()[0].props.href, actionLoginUrl);
+  await tick(1100); await h.flush();
+  assert.match(h.joined(), /原任务.*取消结果无法确认/);
+  assert.match(h.joined(), /当前登录账号：另一方舟账号/);
+  assert.doesNotMatch(h.joined(), /登录已取消|FIXTURE-ONLY-FOR-A/);
+  assert.equal(h.anchors()[0].props.href, linkB);
+  assert.equal(h.buttonByText('编辑').props.disabled, true);
+  assert.equal(h.buttonByText('提交授权码').props.disabled, true);
+  const input = h.inputs().find(node => node.props.placeholder === '授权码');
+  input.props.onKeyDown({ key: 'Enter', preventDefault() {} }); await h.flush();
+  assert.equal(h.backend.calls.some(call => call.op === 'submitLoginCode'), false);
+  input.props.ref.current = { value: 'FIXTURE-ONLY-FOR-B' };
+  input.props.onChange({ target: input.props.ref.current }); await h.flush();
+  await h.click('提交授权码');
+  assert.deepEqual(h.backend.calls.filter(call => call.op === 'submitLoginCode'),
+    [{ op: 'submitLoginCode', jobId: 'action-b', code: 'FIXTURE-ONLY-FOR-B' }]);
+  assert.doesNotMatch(h.joined(), /原任务.*无法确认/);
+});
+
+test('轮询在提交回包之前发现同账号的任务 B，B 的取消终态单独标明', async t => {
+  const h = await setupLoginAction(t);
+  const handle = h.backend.handle.bind(h.backend);
+  let releaseSubmit;
+  h.backend.handle = request => request.op === 'submitLoginCode'
+    ? new Promise(resolve => { releaseSubmit = () => resolve({ ok: true, value: { ...h.backend.login, jobId: 'action-a', state: 'verifying' } }); })
+    : handle(request);
+  await h.click('提交授权码');
+  h.backend.login = { jobId: 'action-b', accountId: 'default', state: 'cancelled', message: '任务 B 的取消记录' };
+  await tick(1100); await h.flush();
+  assert.match(h.joined(), /原任务.*授权码提交结果无法确认/);
+  assert.match(h.joined(), /另一登录任务.*任务 B 的取消记录/);
+  releaseSubmit(); await h.flush();
+  assert.match(h.joined(), /原任务.*授权码提交结果无法确认/);
+  assert.match(h.joined(), /另一登录任务.*任务 B 的取消记录/);
+  assert.equal(h.buttonByText('提交授权码'), undefined);
+  assert.equal(h.buttonByText('编辑').props.disabled, false);
+});
+
+test('早于提交异常发出的进度回包，不能用旧等待状态解除重发保护', async t => {
+  const h = await setupLoginAction(t);
+  const handle = h.backend.handle.bind(h.backend);
+  let releaseSubmit, releasePoll;
+  h.backend.handle = request => {
+    if (request.op === 'submitLoginCode') return new Promise(resolve => {
+      releaseSubmit = () => resolve({ ok: true, value: { ...h.backend.login } });
+    });
+    const response = handle(request);
+    if (request.op !== 'loginStatus' || releasePoll) return response;
+    return new Promise(resolve => { releasePoll = () => resolve(response); });
+  };
+  await h.click('提交授权码');
+  await tick(1100); await h.flush();
+  assert.ok(releasePoll);
+  releaseSubmit();
+  await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+  releasePoll(); await h.flush();
+  assert.match(h.joined(), /授权码提交结果未确认/);
+  assert.equal(h.buttonByText('提交授权码').props.disabled, true);
+  await tick(1100); await h.flush();
+  assert.doesNotMatch(h.joined(), /授权码提交结果未确认/);
+  assert.equal(h.buttonByText('提交授权码').props.disabled, false);
+});
+
+test('提交结果未知时暂停点击与回车重发，确认仍在等待后才允许重试', async t => {
+  const backend = new FakeBackend();
+  backend.login = { jobId: 'pending', state: 'waiting', url: 'https://signin.volcengine.com/authorize/volc?state=fixture' };
+  const handle = backend.handle.bind(backend);
+  let submissions = 0;
+  backend.handle = request => request.op === 'submitLoginCode' && ++submissions === 1
+    ? { ok: false, error: new Error('offline') } : handle(request);
+  const h = createHarness({ backend }); t.after(() => h.dispose()); await h.flush();
+  const codeInput = () => h.inputs().find(node => node.props.placeholder === '授权码');
+  const field = { value: 'FIXTURE-RETRY' };
+  codeInput().props.ref.current = field;
+  codeInput().props.onChange({ target: field }); await h.flush();
+  await h.click('提交授权码');
+  assert.match(h.joined(), /授权码提交结果未确认/);
+  assert.equal(h.buttonByText('提交授权码').props.disabled, true);
+  assert.equal(h.buttonByText('取消登录').props.disabled, false);
+  codeInput().props.onKeyDown({ key: 'Enter', preventDefault() {} }); await h.flush();
+  assert.equal(submissions, 1);
+  await h.click('刷新状态');
+  assert.doesNotMatch(h.joined(), /授权码提交结果未确认/);
+  await h.click('提交授权码');
+  assert.equal(submissions, 2);
+  assert.equal(backend.login.state, 'verifying');
+});
+
+test('空提交响应和损坏的进度不能当作空闲，确认取消后才解除写入保护', async t => {
+  const backend = new FakeBackend();
+  backend.login = { jobId: 'incomplete', accountId: 'default', state: 'waiting', url: 'https://signin.volcengine.com/authorize/volc?state=fixture' };
+  const handle = backend.handle.bind(backend);
+  backend.handle = request => {
+    if (request.op === 'submitLoginCode') return { ok: true, value: null };
+    if (request.op === 'loginStatus') return { ok: true, value: { state: 'unknown' } };
+    return handle(request);
+  };
+  const h = createHarness({ backend }); t.after(() => h.dispose()); await h.flush();
+  const input = h.inputs().find(node => node.props.placeholder === '授权码');
+  input.props.ref.current = { value: 'FIXTURE-INCOMPLETE' };
+  input.props.onChange({ target: input.props.ref.current }); await h.flush();
+  await h.click('提交授权码');
+  assert.match(h.joined(), /授权码提交结果未确认/);
+  await tick(1100); await h.flush();
+  assert.match(h.joined(), /自动重试/);
+  assert.equal(h.buttonByText('编辑').props.disabled, true);
+  assert.equal(h.buttonByText('提交授权码').props.disabled, true);
+  await h.click('取消登录');
+  assert.equal(h.buttonByText('编辑').props.disabled, false);
+  assert.doesNotMatch(h.joined(), /未确认|自动重试/);
+});
+
+test('提交错误晚于登录成功到达，不能使成功后的身份刷新失效', async t => {
+  const backend = new FakeBackend();
+  backend.login = { jobId: 'delayed', accountId: 'default', state: 'waiting', url: 'https://signin.volcengine.com/authorize/volc?state=fixture' };
+  const handle = backend.handle.bind(backend);
+  let releaseSubmit, releaseRead;
+  backend.handle = request => {
+    const result = handle(request);
+    if (request.op === 'submitLoginCode') {
+      backend.accounts[0].displayName = '刷新后的身份';
+      backend.login = { ...backend.login, state: 'success', url: null };
+      return new Promise(resolve => { releaseSubmit = () => resolve({ ok: false, error: 'offline' }); });
+    }
+    if (request.op === 'read' && backend.login.state === 'success') {
+      return new Promise(resolve => { releaseRead = () => resolve(result); });
+    }
+    return result;
+  };
+  const h = createHarness({ backend }); t.after(() => h.dispose()); await h.flush();
+  const input = h.inputs().find(node => node.props.placeholder === '授权码');
+  input.props.ref.current = { value: 'FIXTURE-DELAY' };
+  input.props.onChange({ target: input.props.ref.current }); await h.flush();
+  await h.click('提交授权码'); await tick(1100); await h.flush();
+  assert.match(h.joined(), /登录成功/);
+  releaseSubmit(); await h.flush();
+  releaseRead(); await h.flush();
+  assert.match(h.joined(), /刷新后的身份/);
+  assert.doesNotMatch(h.joined(), /授权码提交结果未确认/);
+});
+
+test('授权码格式错误允许立即修正，输入法确认不提交，同步双击只发一次', async t => {
+  const backend = new FakeBackend();
+  backend.login = { jobId: 'format', state: 'waiting', url: 'https://signin.volcengine.com/authorize/volc?state=fixture' };
+  const handle = backend.handle.bind(backend);
+  let attempts = 0;
+  backend.handle = request => request.op === 'submitLoginCode' && ++attempts === 1
+    ? { ok: false, error: '授权码格式不正确' } : handle(request);
+  const h = createHarness({ backend }); t.after(() => h.dispose()); await h.flush();
+  const input = h.inputs().find(node => node.props.placeholder === '授权码');
+  input.props.ref.current = { value: 'bad' };
+  input.props.onChange({ target: input.props.ref.current }); await h.flush();
+  input.props.onKeyDown({ key: 'Enter', nativeEvent: { isComposing: true } });
+  assert.equal(attempts, 0);
+  await h.click('提交授权码');
+  assert.match(h.joined(), /授权码格式不正确/);
+  assert.equal(h.buttonByText('提交授权码').props.disabled, false);
+  input.props.ref.current.value = 'FIXTURE-CORRECTED';
+  const submit = h.buttonByText('提交授权码').props.onClick;
+  submit(); submit(); await h.flush();
+  assert.equal(attempts, 2);
+  assert.equal(backend.login.state, 'verifying');
+  assert.doesNotMatch(h.joined(), /已有操作正在进行|授权码格式不正确/);
+});
+
+test('提交传输错误不回显授权码，后续确认已核验时移除过时提示', async t => {
+  const backend = new FakeBackend();
+  backend.login = { jobId: 'job-1', accountId: 'default', state: 'waiting', url: 'https://signin.volcengine.com/authorize/volc?state=fixture' };
+  const handle = backend.handle.bind(backend);
+  backend.handle = request => request.op === 'submitLoginCode'
+    ? { ok: false, error: new Error(`transport failed: ${request.code}`) } : handle(request);
+  const h = createHarness({ backend }); t.after(() => h.dispose());
+  await h.flush();
+  const input = h.inputs().find(node => node.props.placeholder === '授权码');
+  input.props.ref.current = { value: 'FIXTURE-NOT-FOR-DISPLAY' };
+  input.props.onChange({ target: input.props.ref.current });
+  await h.flush();
+  await h.click('提交授权码');
+  assert.doesNotMatch(h.joined(), /FIXTURE-NOT-FOR-DISPLAY/);
+  assert.match(h.joined(), /授权码提交结果未确认/);
+  backend.login = { ...backend.login, state: 'verifying', url: null };
+  await h.click('刷新状态');
+  assert.doesNotMatch(h.joined(), /授权码提交结果未确认/);
+});
+
+test('授权码只从当前输入框提交，核验和提交阶段收起对应入口', async t => {
+  const backend = new FakeBackend();
+  backend.login = { jobId: 'job-1', accountId: 'default', state: 'waiting', url: 'https://signin.volcengine.com/authorize/volc?state=fixture' };
+  const h = createHarness({ backend }); t.after(() => h.dispose());
+  await h.flush();
+  const input = h.inputs().find(node => node.props.placeholder === '授权码');
+  assert.ok(input);
+  assert.equal(input.props.type, 'password');
+  const field = { value: '  FIXTURE-CODE  ' };
+  input.props.ref.current = field;
+  input.props.onChange({ target: field });
+  await h.flush();
+  assert.equal(h.inputs().find(node => node.props.placeholder === '授权码').props.value, undefined);
+  await h.click('提交授权码');
+  assert.equal(backend.calls.find(call => call.op === 'submitLoginCode').code, 'FIXTURE-CODE');
+  assert.equal(h.buttonByText('提交授权码'), undefined);
+  assert.ok(h.buttonByText('取消登录'));
+  backend.login.committing = true;
+  await h.click('刷新状态');
+  assert.equal(h.buttonByText('取消登录'), undefined);
+  assert.doesNotMatch(h.joined(), /完成登录或取消/);
+});
+
+test('回车读取当前授权码，迟到的提交回包和轮询失败不能恢复取消入口', async t => {
+  const backend = new FakeBackend();
+  backend.login = { jobId: 'job-1', accountId: 'default', state: 'waiting', url: 'https://signin.volcengine.com/authorize/volc?state=fixture' };
+  const handle = backend.handle.bind(backend);
+  let release, polls = 0;
+  backend.handle = request => {
+    if (request.op === 'loginStatus' && ++polls > 1) return { ok: false, error: new Error('offline') };
+    const response = handle(request);
+    if (request.op !== 'submitLoginCode') return response;
+    backend.login.committing = true;
+    return new Promise(resolve => { release = () => resolve(response); });
+  };
+  const h = createHarness({ backend }); t.after(() => h.dispose());
+  await h.flush();
+  const input = h.inputs().find(node => node.props.placeholder === '授权码');
+  const field = { value: 'OLD-VALUE' };
+  input.props.ref.current = field;
+  input.props.onChange({ target: field });
+  await h.flush();
+  field.value = ' FIXTURE-ENTER ';
+  h.inputs().find(node => node.props.placeholder === '授权码').props.onKeyDown({ key: 'Enter', preventDefault() {} });
+  await h.flush();
+  assert.equal(backend.calls.find(call => call.op === 'submitLoginCode').code, 'FIXTURE-ENTER');
+  await tick(1100); await h.flush();
+  assert.equal(h.buttonByText('取消登录'), undefined);
+  release(); await h.flush();
+  assert.equal(h.buttonByText('取消登录'), undefined);
+  await tick(1100); await h.flush();
+  assert.match(h.joined(), /自动重试/);
+  assert.doesNotMatch(h.joined(), /仍可取消|同步状态后可取消|完成登录或取消/);
+  assert.equal(h.buttonByText('编辑').props.disabled, true);
+});
+
 test('登录确认与等待授权码界面展示官方时限说明', async () => {
   const harness = createHarness();
   await harness.flush();
@@ -1705,6 +2581,18 @@ test('设置分区按功能分组，只隐藏不卸载且切换后编辑状态�
   await harness.flush();
   assert.deepEqual(selected(), ['额度']);
   harness.dispose();
+});
+
+test('重新打开时直接继续已有登录，用户切走后刷新不抢回分区', async t => {
+  const backend = new FakeBackend();
+  backend.login = { jobId: 'resume', accountId: 'default', state: 'waiting', url: 'https://signin.volcengine.com/authorize/volc?state=fixture' };
+  const h = createHarness({ backend }); t.after(() => h.dispose()); await h.flush();
+  const selected = () => h.find(h.tree, n => n.props?.role === 'tab' && n.props['aria-selected'])[0];
+  assert.match(selected().props.children, /^账号与登录/);
+  assert.equal(h.buttonByText('取消登录').props.disabled, false);
+  assert.deepEqual(backend.calls.filter(c => ['startLogin', 'saveAccount'].includes(c.op)), []);
+  await h.click('额度'); await h.click('刷新状态');
+  assert.equal(selected().props.children, '额度');
 });
 
 test('空账号自动进入账号与登录分区', async () => {

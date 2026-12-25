@@ -10,11 +10,16 @@ const { chromium } = require(playwrightPath);
 const files = fs.readdirSync(assets);
 const mainName = files.find(name => /^index-.+\.js$/.test(name));
 const vendorName = files.find(name => /^vendor-.+\.js$/.test(name));
-if (!mainName || !vendorName) throw new Error('Target frontend assets not found');
+if (!mainName) throw new Error('Target frontend entry asset not found');
 const screenshot = path.resolve(process.env.DSH_TEST_SCREENSHOT || 'test-output/client-preview.png');
 
 (async () => {
-  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  const browser = await chromium.launch({
+    ...(process.env.DSH_TEST_BROWSER_EXECUTABLE
+      ? { executablePath: process.env.DSH_TEST_BROWSER_EXECUTABLE }
+      : { channel: 'chrome' }),
+    headless: true
+  });
   try {
     const context = await browser.newContext({ viewport: { width: 1200, height: 1000 } });
     await context.route('http://**/*', route => route.abort());
@@ -64,10 +69,19 @@ const screenshot = path.resolve(process.env.DSH_TEST_SCREENSHOT || 'test-output/
     // Capture the target's static React modules before its app boot. The fixture deliberately
     // stops there: no transport, authentication, route or real boot configuration is loaded.
     await page.evaluate(() => { window.__ModuleLoader__ = { create(options) { window.fixtureModules = options.staticModules; throw Error('offline-fixture-stop'); } }; });
-    const vendor = 'data:text/javascript;base64,' + fs.readFileSync(path.join(assets, vendorName)).toString('base64');
-    const main = fs.readFileSync(path.join(assets, mainName), 'utf8').replaceAll('./' + vendorName, vendor);
+    const source = fs.readFileSync(path.join(assets, mainName), 'utf8');
+    const main = vendorName
+      ? source.replaceAll('./' + vendorName, 'data:text/javascript;base64,' + fs.readFileSync(path.join(assets, vendorName)).toString('base64'))
+      : source;
     await page.addScriptTag({ type: 'module', content: main });
     await page.waitForFunction(() => window.fixtureModules, undefined, { timeout: 10000 });
+    const availableModules = await page.evaluate(() => ({
+      react: Boolean(window.fixtureModules.react),
+      reactDOM: Boolean(window.fixtureModules['react-dom/client'])
+    }));
+    if (!availableModules.react || !availableModules.reactDOM) {
+      throw new Error('Target frontend no longer exports React and ReactDOM through staticModules. Run scripts/client-browser-smoke.cjs for offline provider verification.');
+    }
     await page.evaluate(() => {
       document.body.innerHTML = '<main id="fixture-root" style="max-width:1000px;margin:24px auto;font:14px system-ui"></main>';
       const state = {

@@ -13,10 +13,11 @@ const CODE_PATTERN = /^[A-Za-z0-9+/=_-]{8,4096}$/;
  * 交给 CLI 子进程，不写入状态、日志或下发给设置页。
  */
 export class ArkOAuth {
-  constructor({ spawn, onSuccess, onUpdateRequired = () => {}, timeoutMs = 300000 }) {
+  constructor({ spawn, onSuccess, onUpdateRequired = () => {}, timeoutMs = 10 * 60_000 }) {
     Object.assign(this, { spawn, onSuccess, onUpdateRequired, timeoutMs });
     this.current = null; this.disposed = false;
   }
+  get active() { return ACTIVE.has(this.current?.public.state); }
   status() {
     return this.current
       ? structuredClone(this.current.public)
@@ -24,7 +25,7 @@ export class ArkOAuth {
   }
   start({ accountId, executable, home, homeId, revision }) {
     if (this.disposed) throw new Error('插件已卸载');
-    if (this.current && ACTIVE.has(this.current.public.state)) throw new Error('已有登录正在进行，请先完成或取消');
+    if (this.active) throw new Error('已有登录正在进行，请先完成或取消');
     const job = {
       public: { jobId: randomUUID(), accountId, state: 'launching', message: '正在启动官方无浏览器登录', url: null },
       home, homeId, revision, controller: new AbortController(), bytes: 0
@@ -34,14 +35,15 @@ export class ArkOAuth {
     job.done = this.run(job, executable);
     return this.status();
   }
-  alive(job) { return this.current === job && !this.disposed && !job.controller.signal.aborted; }
+  alive(job) { return this.current === job && (!this.disposed || job.committing) && !job.controller.signal.aborted; }
   finish(job, state, message) {
     if (!this.alive(job)) return;
     clearTimeout(job.timer);
+    delete job.public.committing;
     Object.assign(job.public, { state, message, url: null });
     job.controller.abort();
     if (job.process && job.process.exitCode === null) job.process.kill();
-    job.codeResolve?.();
+    job.codeResolve = undefined;
   }
   /** 运行一条官方 CLI 命令，收集受限长度的输出文本（Phase 1 需要解析登录链接）。 */
   async command(job, executable, args, env) {
@@ -89,8 +91,10 @@ export class ArkOAuth {
     if (!job || job.public.jobId !== jobId || job.public.state !== 'waiting') throw new Error('当前没有等待授权码的登录任务');
     const trimmed = typeof code === 'string' ? code.trim() : code;
     if (typeof trimmed !== 'string' || !CODE_PATTERN.test(trimmed)) throw new Error('授权码格式不正确');
-    job.code = trimmed;
-    job.codeResolve?.();
+    // 先收起输入入口，避免同一任务的第二次提交覆盖或滞留在内存中。
+    Object.assign(job.public, { state: 'verifying', url: null, message: '正在通过官方 CLI 交换授权码' });
+    job.codeResolve(trimmed);
+    job.codeResolve = undefined;
     return this.status();
   }
   async run(job, executable) {
@@ -111,21 +115,29 @@ export class ArkOAuth {
       job.public.state = 'waiting';
       job.public.message = '请在任意设备的浏览器打开官方登录链接完成 SSO，把页面显示的授权码粘贴到下方提交';
       if (!this.alive(job)) return;
-      // 授权码只经 RPC 存到本 job 内存，不进 public 状态、不落盘。
-      const code = await this.waitForCode(job).then(() => job.code);
-      // 授权码用完即清，不依赖 Phase 2 结果，避免失败路径在内存中残留。
-      job.code = undefined;
+      // 授权码直接交给当前等待者，不挂在任务对象上。
+      const code = await this.waitForCode(job);
       if (!this.alive(job) || !code) return;
       phase = 'exchange';
       // Phase 2：官方 CLI 用落盘 session + 授权码完成交换（官方 next_command 形态），凭据由 encrypted-file 管理。
       await this.command(job, executable, ['auth', 'login', '--no-browser', '--code', code, '--credential-store', 'encrypted-file'], env);
       if (!this.alive(job)) return;
-      job.public.state = 'verifying';
-      job.public.message = '正在核验登录身份与双订阅 profile';
+      job.public.message = '正在核验登录身份和可用的个人套餐';
       try {
-        await this.onSuccess(job.public.accountId, job.revision, job.controller.signal, job.homeId);
-        if (this.alive(job)) this.finish(job, 'success', 'OAuth 登录已完成；两套订阅分别绑定，额度状态请单独刷新');
-      } catch { this.finish(job, 'error', 'OAuth 已结束，但订阅身份核验失败或账号设置已改变；请刷新后重试'); }
+        await this.onSuccess(job.public.accountId, job.revision, job.controller.signal, job.homeId, () => {
+          // 排队和写临时文件时仍可取消。开始原子替换之后只接受真实提交结果。
+          job.committing = true;
+          job.public.committing = true;
+          clearTimeout(job.timer);
+          job.public.message = '正在保存已核验的身份，已无法取消';
+        });
+        if (this.alive(job)) this.finish(job, 'success', '已保存核验通过的套餐绑定，可在账号卡片查看。');
+      } catch {
+        if (job.committing) job.public.errorKind = 'binding-save-unconfirmed';
+        this.finish(job, 'error', job.committing
+          ? '登录身份已核验，但保存结果未确认。请刷新状态，核对账号绑定后再决定是否重试。'
+          : '订阅身份核验失败或账号设置已改变，请刷新状态后重试。');
+      }
     } catch (error) {
       if (!this.alive(job)) return;
       if (error.code === 'ARKCLI_UPDATE_REQUIRED') {
@@ -138,8 +150,8 @@ export class ArkOAuth {
     }
   }
   cancel(jobId) {
-    if (this.current?.public.jobId === jobId && ACTIVE.has(this.current.public.state)) this.finish(this.current, 'cancelled', '登录已取消；已由 CLI 写入的隔离凭据不会自动删除');
+    if (this.active && this.current.public.jobId === jobId && !this.current.committing) this.finish(this.current, 'cancelled', '登录已取消；已由 CLI 写入的隔离凭据不会自动删除');
     return this.status();
   }
-  dispose() { if (this.current && ACTIVE.has(this.current.public.state)) this.finish(this.current, 'cancelled', '插件已卸载'); this.disposed = true; }
+  dispose() { if (this.active && !this.current.committing) this.finish(this.current, 'cancelled', '插件已卸载'); this.disposed = true; }
 }

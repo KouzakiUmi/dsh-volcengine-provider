@@ -218,10 +218,10 @@ export function apply(ctx, config) {
       ctx.logger.error('火山方舟 Provider 初始化失败；请在设置页查看状态');
     });
   ctx.on('dispose', async () => {
-    controller.dispose();
+    const flushed = controller.dispose();
     attachmentIndex.clear();
     if (registration) registration();
-    const results = await Promise.allSettled([...generations].map(held => held.lease.dispose()));
+    const results = await Promise.allSettled([flushed, ...[...generations].map(held => held.lease.dispose())]);
     if (results.some(result => result.status === 'rejected')) ctx.logger.error('模型适配器卸载失败');
   });
 }

@@ -1,6 +1,7 @@
-// 图片工具卡片的数据解析；不访问 DOM、网络或 Node 模块。
+// 图片工具卡片的数据解析；与 media-config.mjs 同域打包，不访问 DOM、网络或 Node 模块。
+import { imageFileReference, isMediaImageType } from './media-config.mjs';
+
 export const IMAGE_FILE_PATH = '/plugins/dsh-volcengine-provider/image/file';
-const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
 export function isRecord(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -67,7 +68,7 @@ function mediaResultDetails(value, transparentRequested) {
 
 function normalizedImage(part) {
   const value = part?.attachment;
-  if (!isRecord(value) || typeof value.attachmentId !== 'string' || !IMAGE_TYPES.has(value.mediaType)) return undefined;
+  if (!isRecord(value) || typeof value.attachmentId !== 'string' || !value.attachmentId.trim() || !isMediaImageType(value.mediaType)) return undefined;
   return {
     attachmentId: value.attachmentId, mediaType: value.mediaType,
     bytes: Number(value.bytes ?? 0), width: Number(value.width ?? 0), height: Number(value.height ?? 0),
@@ -76,16 +77,12 @@ function normalizedImage(part) {
 }
 
 function originalItem(value) {
-  if (!isRecord(value) || !IMAGE_TYPES.has(value.mediaType)) return undefined;
-  const ref = value.attachment;
-  if (!isRecord(ref) || typeof ref.attachmentId !== 'string') return undefined;
-  const bytes = Number(ref.bytes);
-  if (!Number.isSafeInteger(bytes) || bytes <= 0) return undefined;
+  const ref = imageFileReference(value?.attachment, value?.mediaType);
+  if (!ref) return undefined;
   return {
-    kind: 'original', id: ref.attachmentId, mediaType: value.mediaType, bytes,
+    kind: 'original', id: ref.attachmentId, mediaType: value.mediaType, bytes: ref.bytes,
     width: Number(value.width ?? 0), height: Number(value.height ?? 0),
-    name: typeof ref.name === 'string' && ref.name ? ref.name : `图片.${value.mediaType === 'image/jpeg' ? 'jpg' : value.mediaType.slice(6)}`,
-    attachment: { attachmentId: ref.attachmentId, name: typeof ref.name === 'string' && ref.name ? ref.name : 'image', bytes }
+    name: ref.name, attachment: ref
   };
 }
 
@@ -101,52 +98,38 @@ export function imageFileUrl(item, download = false) {
   return `${IMAGE_FILE_PATH}?${query}`;
 }
 
-export function mediaItems(block) {
+export function mediaGalleryData(block) {
   const meta = isRecord(block?.meta) ? block.meta : {};
   const originalValues = Array.isArray(meta.originals) ? meta.originals : [];
   const content = Array.isArray(block?.content) ? block.content : [];
-  const normalizedParts = isLayerResult(block) && Array.isArray(meta.images)
+  const normalizedParts = isLayerResult(block) && Array.isArray(meta.images) && meta.images.length
     ? meta.images.map(attachment => ({ attachment })) : content.filter(part => isRecord(part) && part.type === 'image');
   const transparentRequested = argsOf(block).background === 'transparent';
-  if (originalValues.length) {
-    const items = [];
-    const seen = new Set();
-    const count = Math.max(originalValues.length, normalizedParts.length);
-    for (let index = 0; index < count; index++) {
-      const original = originalItem(originalValues[index]);
-      const fallback = normalizedImage(normalizedParts[index]);
-      const item = original ?? (fallback ? {
-        kind: 'normalized', id: fallback.attachmentId, name: fallback.name, mediaType: fallback.mediaType,
-        bytes: fallback.bytes, width: fallback.width, height: fallback.height, attachment: fallback
-      } : undefined);
-      if (!item) continue;
-      const details = mediaResultDetails(originalValues[index], transparentRequested);
-      const key = details.zIndex === undefined ? item.id : `layer:${details.zIndex}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      items.push({ ...item, ...details, key });
-    }
-    return items;
-  }
-  if (!content.length) return [];
+  const items = [];
   const seen = new Set();
-  const images = [];
-  for (const part of content) {
-    if (!isRecord(part) || part.type !== 'image') continue;
-    const ref = normalizedImage(part);
-    if (!ref || seen.has(ref.attachmentId)) continue;
-    seen.add(ref.attachmentId);
-    images.push({
-      kind: 'normalized', id: ref.attachmentId, key: ref.attachmentId, name: ref.name, mediaType: ref.mediaType,
-      bytes: ref.bytes, width: ref.width, height: ref.height, attachment: ref
-    });
+  // fallbackCount 只统计存在替代引用的位置，不代表资源已经加载。
+  let fallbackCount = 0, missingCount = 0;
+  const count = Math.max(originalValues.length, normalizedParts.length);
+  for (let index = 0; index < count; index++) {
+    let item = originalItem(originalValues[index]);
+    if (!item) {
+      const ref = normalizedImage(normalizedParts[index]);
+      if (!ref) {
+        if (index < originalValues.length) missingCount++;
+        continue;
+      }
+      item = { kind: 'normalized', fallback: index < originalValues.length, id: ref.attachmentId, name: ref.name, mediaType: ref.mediaType,
+        bytes: ref.bytes, width: ref.width, height: ref.height, attachment: ref };
+    }
+    const details = mediaResultDetails(originalValues[index], transparentRequested);
+    // 规范化未改变字节时，预览和另一位置的原文件可能恰好同摘要。
+    const key = details.zIndex === undefined ? `${item.kind}:${item.id}` : `layer:${details.zIndex}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (item.fallback) fallbackCount++;
+    items.push({ ...item, ...details, key });
   }
-  return images;
-}
-
-export function mediaFallbackCount(block) {
-  const originals = isRecord(block?.meta) && Array.isArray(block.meta.originals) ? block.meta.originals : [];
-  return originals.filter(value => originalItem(value) === undefined).length;
+  return { items, fallbackCount, missingCount };
 }
 
 export function mediaModel(block) {
@@ -162,13 +145,4 @@ export function formatBytes(bytes) {
 
 export function imageDimensions(item) {
   return item.width > 0 && item.height > 0 ? `${item.width}×${item.height} · ` : '';
-}
-
-export function triggerMediaDownload(url, name) {
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = name;
-  anchor.rel = 'noopener';
-  document.body.append(anchor);
-  try { anchor.click(); } finally { anchor.remove(); }
 }

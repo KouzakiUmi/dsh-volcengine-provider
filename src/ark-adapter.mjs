@@ -111,6 +111,9 @@ export function createArkAdapter(deps, config) {
       baseURL: input.baseURL,
       streamIdleTimeoutMs: 300000,
       maxRequestImageBytes: 20971520,
+      requestImageBudgetCount: 20,
+      maxRequestImages: 50,
+      imageOffloadCountQuantum: 10,
       requestImagePixelBudget: 4194304,
       requestImageMaxBytes: 1048576,
       retryPolicy: { mode: 'normal', maxRetries: 5 }
@@ -121,6 +124,9 @@ export function createArkAdapter(deps, config) {
       try { profile.retryPolicy = deps.resolveRetryPolicy(input.retryPolicy, '火山方舟 Provider'); }
       catch { invalid(); }
     } else profile.retryPolicy = { mode: 'normal', maxRetries: 5, ...profile.retryPolicy };
+    // PiAiAdapter consumes resolved profile fields. Core normalization normally
+    // derives this per-image cap, but this adapter builds the profile directly.
+    profile.maxImageBytes = profile.requestImageMaxBytes;
     for (const key of ['streamIdleTimeoutMs', 'maxRequestImageBytes', 'requestImagePixelBudget', 'requestImageMaxBytes', 'timeoutMs', 'websocketConnectTimeoutMs']) {
       if (profile[key] !== undefined && !positive(profile[key])) invalid();
     }

@@ -38,7 +38,7 @@ test('cancelled login cannot persist a queued OAuth binding or update routes', a
 after(async () => {
 	for (const controller of controllers) {
 		try {
-			controller.dispose();
+			await controller.dispose();
 		} catch {
 			/* ignore */
 		}
@@ -539,6 +539,41 @@ test('同账号两个套餐的额度查询串行执行', async () => {
 	assert.equal(peak, 1, '同一账号的额度查询不得并发');
 });
 
+test('删除账号后不再发起队列中尚未开始的额度查询', async () => {
+	let release;
+	const { controller, fetchCalls } = await setup({ responder: url => new URL(url).searchParams.get('Action') === 'GetAFPUsage'
+		? new Promise(resolve => { release = () => resolve(defaultResponder(url)); }) : defaultResponder(url) });
+	const first = controller.quota('agent-plan', 'default');
+	await waitFor(() => release);
+	const queued = controller.quota('coding-plan', 'default');
+	await controller.invoke({ op: 'removeAccount', accountId: 'default', revision: revision(controller.store.current) });
+	release();
+	for (const result of await Promise.all([first, queued])) assert.match(result.error, /账号配置已改变/);
+	assert.equal(fetchCalls.length, 1);
+	assert.equal(controller.quotaQueue.size, 0);
+	assert.deepEqual(controller.snapshotView().quotas, {});
+});
+
+test('额度准备期间删除账号，不再读取后续凭据或发出请求', async () => {
+	const { controller, fetchCalls } = await setup();
+	const refs = [];
+	let release;
+	controller.resolveRef = ref => {
+		refs.push(ref);
+		if (refs.length === 1) return new Promise(resolve => { release = () => resolve(DEFAULT_REFS[ref]); });
+		return DEFAULT_REFS[ref];
+	};
+	const pending = controller.quota('agent-plan', 'default');
+	await waitFor(() => release);
+	await controller.invoke({ op: 'removeAccount', accountId: 'default', revision: revision(controller.store.current) });
+	release();
+	assert.match((await pending).error, /账号配置已改变/);
+	assert.deepEqual(refs, ['VOLC_ACCESSKEY']);
+	assert.equal(fetchCalls.length, 0);
+	assert.equal(controller.inflight.size, 0);
+	assert.equal(controller.quotaQueue.size, 0);
+});
+
 test('quota 在业务失败时返回错误而不是把额度当作 0', async () => {
 	const { controller } = await setup({
 		responder: async () => jsonResponse({ ResponseMetadata: { Error: { Code: 'AccessDenied', Message: 'denied' } } })
@@ -658,6 +693,84 @@ test('登录期间账号设置变化时不落盘绑定', async () => {
 	assert.equal(controller.store.current.oauth['default'], undefined);
 });
 
+test('登录等待期间不让后台目录改写版本，但仍采集额度', async () => {
+	const { controller, spawnCalls, fetchCalls, cliCalls } = await setup();
+	controller.owner('default').cliProfile = 'existing';
+	const rev = revision(controller.store.current);
+	await controller.invoke({ op: 'startLogin', accountId: 'default', revision: rev });
+	await controller.collectOnce();
+	assert.equal(fetchCalls.length, 2);
+	assert.equal(cliCalls.filter(([method]) => method === 'models').length, 0);
+	assert.equal(revision(controller.store.current), rev);
+	await completeLogin(controller, spawnCalls);
+	await controller.oauth.current.done;
+	assert.equal(controller.oauth.status().state, 'success');
+});
+
+test('登录身份已提交、路由刷新未完成时，取消不能谎报身份未切换', async () => {
+	const { controller, spawnCalls } = await setup();
+	let release;
+	controller.onChange = () => new Promise(resolve => { release = resolve; });
+	const job = await controller.invoke({ op: 'startLogin', accountId: 'default', revision: revision(controller.store.current) });
+	await completeLogin(controller, spawnCalls);
+	await waitFor(() => release);
+	const result = await controller.invoke({ op: 'cancelLogin', jobId: job.jobId });
+	release();
+	await controller.oauth.current.done;
+	assert.ok(controller.store.current.oauth.default.homeId);
+	assert.equal(result.jobId, job.jobId);
+	assert.equal(result.state, 'verifying');
+	assert.equal(result.committing, true);
+	assert.match(result.message, /无法取消/);
+	assert.equal(controller.oauth.status().state, 'success');
+	assert.equal(controller.oauth.status().committing, undefined);
+});
+
+test('跨过登录提交的慢读取不能把旧凭据账号和新登录成功拼在一起', async () => {
+	const { controller, spawnCalls } = await setup({ identity: { logged_in: true, name: '新身份' } });
+	const initial = revision(controller.store.current);
+	await controller.invoke({ op: 'startLogin', accountId: 'default', revision: initial });
+	let release;
+	const paused = new Promise(resolve => { release = resolve; });
+	controller.resolveRef = () => paused;
+	const reading = controller.read();
+	try {
+		await completeLogin(controller, spawnCalls);
+		await controller.oauth.current.done;
+	} finally { release(); }
+	const view = await reading;
+	assert.equal(view.login.state, 'success');
+	assert.notEqual(view.revision, initial);
+	assert.equal(view.revision, revision(controller.store.current));
+	assert.equal(view.accounts[0].authMode, 'oauth');
+	assert.equal(view.accounts[0].displayName, '新身份');
+});
+
+test('读取中账号连续改变时最多补读一次，不下发混合快照', async () => {
+	const { controller } = await setup();
+	let reads = 0;
+	controller.identityFor = async () => {
+		reads++;
+		controller.store.current = structuredClone(controller.store.current);
+		controller.store.current.accounts[0].label = `账号 ${reads}`;
+	};
+	await assert.rejects(controller.read(), /读取期间.*刷新/);
+	assert.equal(reads, 2);
+});
+
+test('只有编程套餐时，路由更新失败与登录成功分别反馈', async () => {
+	const { controller, spawnCalls } = await setup({ profilesSummary: [{ type: 'coding-plan', name: 'coding-only' }] });
+	controller.onChange = async () => { throw new Error('fixture-route-error'); };
+	await controller.invoke({ op: 'startLogin', accountId: 'default', revision: revision(controller.store.current) });
+	await completeLogin(controller, spawnCalls);
+	await controller.oauth.current.done;
+	const view = await controller.read();
+	assert.equal(view.login.state, 'success');
+	assert.deepEqual(view.accounts[0].oauthProfiles, { 'coding-plan': 'coding-only' });
+	assert.doesNotMatch(view.login.message, /两套|双订阅|已生效|fixture-route-error/);
+	assert.match(view.routingError, /路由更新失败/);
+});
+
 test('用过期 revision 发起登录会被拒绝且不会启动 CLI', async () => {
 	const { controller, spawnCalls } = await setup();
 	await assert.rejects(
@@ -700,6 +813,11 @@ test('OAuth 绑定缺少该订阅时返回 no-key，不回退到引用凭据', a
 	await waitFor(() => spawnCalls.length, { label: 'CLI 进程启动' });
 	await completeLogin(controller, spawnCalls);
 	await waitFor(() => controller.store.current.oauth['default'], { label: 'OAuth 绑定' });
+	await controller.oauth.current.done;
+	const login = controller.oauth.status();
+	assert.equal(login.state, 'success');
+	assert.deepEqual(controller.store.current.oauth.default.profiles, { 'agent-plan': 'agent-profile' });
+	assert.doesNotMatch(login.message, /两套|双订阅/);
 
 	const quota = await controller.invoke({ op: 'quota', plan: 'coding-plan', accountId: 'default' });
 	assert.equal(quota.state, 'no-key');
@@ -1081,6 +1199,66 @@ test('额度快照落盘后新实例直接恢复，不重新请求', async () =>
 	assert.equal(view.quotas['default:agent-plan'].value.state, 'ok');
 	assert.equal(second.fetchCalls.length, 0, '恢复快照不应发起请求');
 	assert.equal(second.controller.invoke({ op: 'snapshots' }) instanceof Promise, true);
+});
+
+test('卸载不能让排队中的最后一份额度快照写成空文件', async () => {
+	const { controller, dir } = await setup();
+	const store = controller.quotaSnapshots;
+	const fingerprint = controller.quotaFingerprint('default');
+	for (const plan of ['agent-plan', 'coding-plan']) {
+		store.set(`default:${plan}`, fingerprint, { accountId: 'default', plan, state: 'ok', windows: [{ kind: 'week', percent: 17 }] });
+	}
+	await controller.dispose();
+	await store.whenIdle();
+	assert.equal(store.entries.size, 0);
+	const second = await setup({ root: dir });
+	await second.controller.quotaSnapshots.load();
+	assert.deepEqual(Object.keys(second.controller.snapshotView().quotas).sort(), ['default:agent-plan', 'default:coding-plan']);
+});
+
+test('双套餐目录同轮返回时均能提交，下一轮不重复调用 CLI', async () => {
+	const { controller, cliCalls } = await setup({ models: plan => ({ plan, models: [{ model_id: `${plan}-model` }] }) });
+	controller.owner('default').cliProfile = 'fixture';
+	await controller.collectOnce();
+	for (const plan of ['agent-plan', 'coding-plan']) {
+		assert.equal(controller.store.current.catalogs[`default:${plan}`]?.models[0].id, `${plan}-model`);
+	}
+	await controller.collectOnce();
+	assert.equal(cliCalls.filter(([name]) => name === 'models').length, 2);
+});
+
+test('新登录不接收旧身份的在途目录，也不继承其失败退避', async () => {
+	for (const failed of [false, true]) {
+		let settle;
+		const { controller } = await setup({ models: (plan, profile) => profile === 'old'
+			? new Promise((resolve, reject) => { settle = () => failed ? reject(new Error('offline')) : resolve({ plan, models: [{ model_id: 'previous' }] }); })
+			: { plan, models: [{ model_id: 'current' }] } });
+		controller.owner('default').cliProfile = 'old';
+		const stale = controller.collectCatalog('agent-plan', 'default').catch(() => {});
+		await waitFor(() => settle);
+		await controller.bindLogin('default', revision(controller.store.current), new AbortController().signal, '12345678-1234-1234-1234-123456789abc');
+		let changes = 0;
+		controller.onChange = async () => { changes++; };
+		settle();
+		await stale;
+		assert.equal(controller.store.current.catalogs['default:agent-plan'], undefined);
+		assert.equal(controller.catalogFailures.size, 0);
+		assert.equal(changes, 0);
+		await controller.collectCatalog('agent-plan', 'default');
+		assert.equal(controller.store.current.catalogs['default:agent-plan'].models[0].id, 'current');
+	}
+});
+
+test('切换隔离 profile 丢弃原目录，保留模型参数', async () => {
+	const { controller } = await setup();
+	controller.owner('default').cliProfile = 'old';
+	const key = 'default:agent-plan';
+	controller.store.current.modelSettings[key] = { 'agent-model': { enabled: false } };
+	await controller.collectCatalog('agent-plan', 'default');
+	assert.ok(controller.store.current.catalogs[key]);
+	await controller.invoke({ op: 'saveAccount', revision: revision(controller.store.current), account: { ...controller.owner('default'), cliProfile: 'new' } });
+	assert.equal(controller.store.current.catalogs[key], undefined);
+	assert.equal(controller.store.current.modelSettings[key]['agent-model'].enabled, false);
 });
 
 test('后台采集：只处理启用套餐，TTL 内不重复请求，并顺带刷新模型目录', async () => {

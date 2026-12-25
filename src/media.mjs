@@ -1,7 +1,9 @@
 // 图片生成的共享工具：方舟端点请求、参考素材解析与受控下载。
 // 设置归一化与模型目录在浏览器安全的 media-config.mjs 中维护。
 import { isAbsolute, resolve } from 'node:path';
+import { MAX_IMAGE_RESULT_BYTES } from './media-config.mjs';
 
+export { MAX_IMAGE_RESULT_BYTES };
 export {
   MEDIA_TOOL_KEYS, SUPPORTED_IMAGE_MODELS, DEFAULT_IMAGE_MODEL,
   defaultMediaState, normalizeMediaState, mediaToolEnabled, assertMediaEnabled
@@ -11,7 +13,6 @@ export const ARK_MEDIA_HOST = 'ark.cn-beijing.volces.com';
 export const MAX_JSON_RESPONSE_BYTES = 256 * 1024;
 export const MAX_PROMPT_CHARS = 8000;
 export const MAX_SOURCE_IMAGE_BYTES = 30 * 1024 * 1024;
-export const MAX_IMAGE_RESULT_BYTES = 48 * 1024 * 1024;
 export const MAX_SOURCE_IMAGES = 10;
 // 方舟返回的图像/视频为 24 小时有效的预签名 GET 链接，域名归属火山引擎 TOS/CDN。
 export const MEDIA_DOWNLOAD_HOST_SUFFIXES = ['.volces.com', '.volces.com.cn', '.volcdoc.com', '.volcengine.com'];
@@ -344,4 +345,3 @@ export async function resolveImageSources(specs, {
   }
   return resolved;
 }
-

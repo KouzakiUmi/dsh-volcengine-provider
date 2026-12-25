@@ -244,7 +244,7 @@ export class StateStore {
 		this.queue = operation.catch(() => {});
 		return operation;
 	}
-	mutate(expectedRevision, change, { signal, stage } = {}) {
+	mutate(expectedRevision, change, { signal, stage, beforeCommit } = {}) {
 		const operation = this.queue.then(async () => {
 			signal?.throwIfAborted();
 			if (expectedRevision !== revision(this.current)) throw new Error('设置已改变，请刷新后重试');
@@ -271,6 +271,8 @@ export class StateStore {
 				await writeFile(temp, JSON.stringify(next, null, 2) + '\n', { mode: 0o600, signal });
 				rollback = await stage?.();
 				signal?.throwIfAborted();
+				// 进入原子替换后已无法取消；同步通知发起方，避免把成功提交报告为取消。
+				beforeCommit?.();
 				await rename(temp, this.path);
 				this.diskRevision = revision(next);
 			} catch (error) {

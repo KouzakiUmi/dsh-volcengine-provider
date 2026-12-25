@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildClientBundleSyncFromDisk } from '../scripts/client-bundle.mjs';
+import { mediaGalleryData } from '../src/client-media-data.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -144,6 +145,24 @@ const originalBlock = {
   meta: { model: 'doubao-seedream-5.5', images: [previewRef], originals: [{ attachment: originalRef, mediaType: 'image/png', width: 2, height: 3 }] }
 };
 
+test('独立解析图层引用：失效项从同位置取预览，保留同摘要底图、图层顺序及缺失数', () => {
+  const base = originalBlock.meta.originals[0];
+  const { items, fallbackCount, missingCount } = mediaGalleryData({ ...originalBlock, meta: {
+    images: [previewRef, { ...previewRef, attachmentId: originalRef.attachmentId }], originals: [
+      { ...base, z_index: 0 },
+      { ...base, z_index: 1, name: '前景', attachment: { ...originalRef, name: '../bad.png' } },
+      { z_index: 2 }
+    ]
+  } });
+  assert.deepEqual(items.map(item => [item.zIndex, item.kind, item.id]), [
+    [0, 'original', originalRef.attachmentId], [1, 'normalized', originalRef.attachmentId]
+  ]);
+  assert.equal(items[1].layerName, '前景');
+  assert.equal(items[1].transparent, true);
+  assert.equal(fallbackCount, 1);
+  assert.equal(missingCount, 1);
+});
+
 test('原图卡片走原文件路由，支持大图、缩放和下载，不读取规范化预览', async () => {
   const harness = createHarness();
   let previewLoads = 0;
@@ -198,6 +217,36 @@ test('旧版 sessions.readAttachment 的 Blob URL 在卸载时回收', async t =
   assert.deepEqual(revoked, ['blob:legacy']);
 });
 
+test('旧版 Blob 解码失败后重试只重读该附件，替换和卸载各自回收地址', async t => {
+  const harness = createHarness();
+  const previousCreate = URL.createObjectURL, previousRevoke = URL.revokeObjectURL;
+  const reads = [], revoked = [];
+  let serial = 0;
+  URL.createObjectURL = () => `blob:legacy-${++serial}`;
+  URL.revokeObjectURL = url => revoked.push(url);
+  t.after(() => { URL.createObjectURL = previousCreate; URL.revokeObjectURL = previousRevoke; });
+  const second = { ...previewRef, attachmentId: `sha256:${'c'.repeat(64)}` };
+  const block = { ...originalBlock, meta: { originals: [{}, {}] },
+    content: [previewRef, second].map(attachment => ({ type: 'image', attachment })) };
+  const session = { readAttachment: async id => {
+    reads.push(id);
+    return { ok: true, value: { attachment: { ...previewRef, attachmentId: id }, data: new Uint8Array([1]) } };
+  } };
+  const props = { block, sessionId: 's1', sessions: { binding: () => ({ session }) } };
+  await harness.mount(props);
+  const [first, failed] = harness.find(node => node.type === 'img');
+  first.props.onLoad();
+  failed.props.onError();
+  await harness.mount(props);
+  harness.find(node => node.type === 'button' && String(node.props.children).includes('点击重试'))[0].props.onClick();
+  await harness.mount(props);
+  assert.deepEqual(reads, [previewRef.attachmentId, second.attachmentId, second.attachmentId]);
+  assert.deepEqual(revoked, [failed.props.src]);
+  assert.deepEqual(harness.find(node => node.type === 'img').map(node => node.props.src), [first.props.src, 'blob:legacy-3']);
+  harness.dispose();
+  assert.deepEqual(revoked.sort(), ['blob:legacy-1', 'blob:legacy-2', 'blob:legacy-3']);
+});
+
 test('原图加载失败显示重试入口，重试后恢复图片', async () => {
   const harness = createHarness();
   const props = { owner: { phase: 'result', block: originalBlock, loadImage: async () => 'blob:unused' } };
@@ -221,11 +270,151 @@ test('损坏原图按位置回退到规范化预览并显示提示', async () =>
     content: [{ type: 'image', attachment: previewRef }, { type: 'image', attachment: secondPreview }],
     meta: { model: 'doubao-seedream-5.5', originals: [{ attachment: { attachmentId: '', name: '', bytes: 0 }, mediaType: 'image/png' }, { attachment: originalRef, mediaType: 'image/png', width: 2, height: 3 }] }
   };
-  await harness.mount({ owner: { phase: 'result', block, loadImage: async () => 'blob:preview' } });
-  assert.match(harness.texts(), /1 张原图不可用，已回退到会话预览/);
+  const props = { owner: { phase: 'result', block, loadImage: async () => 'blob:preview' } };
+  await harness.mount(props);
+  assert.match(harness.texts(), /1 张原图 · 1 张会话预览/u);
+  assert.doesNotMatch(harness.texts(), /已回退到会话预览/u);
+  harness.find(node => node.type === 'img')[0].props.onLoad();
+  await harness.mount(props);
+  assert.match(harness.texts(), /原图不可用，已回退到会话预览/u);
   assert.match(harness.texts(), /预览（规范化）/);
   assert.equal(harness.find(node => node.type === 'img').length, 2);
   harness.dispose();
+});
+
+test('原图文件名含路径时只回退对应位置，同摘要的有效原图仍可下载', async t => {
+  const harness = createHarness();
+  t.after(() => harness.dispose());
+  const good = { ...originalRef, attachmentId: previewRef.attachmentId };
+  const block = { ...originalBlock,
+    content: [{ type: 'image', attachment: previewRef }, { type: 'image', attachment: { ...previewRef, name: 'second.jpg' } }],
+    meta: { originals: [
+      { mediaType: 'image/png', attachment: { ...originalRef, name: 'a/b.png' } },
+      { mediaType: 'image/jpeg', attachment: good }
+    ] } };
+  const calls = [];
+  await harness.mount({ block, loadImage: async ref => { calls.push(ref.name); return 'blob:first'; } });
+  assert.deepEqual(calls, ['preview.jpg']);
+  const images = harness.find(node => node.type === 'img');
+  assert.equal(images.length, 2);
+  assert.equal(images[0].props.src, 'blob:first');
+  assert.match(images[1].props.src, /name=original\.png/u);
+  assert.deepEqual(harness.find(node => node.type === 'a').map(node => node.props.download), ['original.png']);
+  assert.match(harness.texts(), /下载预览图/u);
+});
+
+test('客户端按回源叶文件名和 48 MiB 上限选择原图，边界值可用', async t => {
+  const harness = createHarness();
+  t.after(() => harness.dispose());
+  const max = 48 * 1024 * 1024;
+  const loadImage = async () => 'blob:preview';
+  const cases = [
+    ...['', '.', '..', 'a\\b.png', 'a\x00.png', 'a\x1f.png', 'a\x7f.png'].map(name => [{ name }, false]),
+    [{ bytes: max + 1 }, false], [{ bytes: max, name: '海报 + 标题.png' }, true], [{ bytes: 1 }, true]
+  ];
+  for (const [patch, valid] of cases) {
+    const attachment = { ...originalRef, ...patch };
+    const block = { ...originalBlock, meta: { originals: [{ mediaType: 'image/png', attachment }] } };
+    await harness.mount({ block, loadImage });
+    const src = harness.find(node => node.type === 'img')[0].props.src;
+    assert.equal(src === 'blob:preview', !valid, JSON.stringify(patch));
+    const links = harness.find(node => node.type === 'a');
+    assert.equal(links.length, Number(valid));
+    if (valid) {
+      assert.ok(src.includes(`bytes=${attachment.bytes}`));
+      assert.equal(links[0].props.download, attachment.name);
+    }
+  }
+});
+
+for (const failure of ['loadImage 拒绝', '图片 onError', '空地址']) {
+  test(`会话预览（${failure}）不报回退成功，重试须等图片加载完成`, async t => {
+    const harness = createHarness();
+    t.after(() => harness.dispose());
+    let attempts = 0;
+    const props = { block: { ...originalBlock, meta: { originals: [{}] } }, loadImage: async () => {
+      attempts++;
+      if (attempts === 1 && failure === 'loadImage 拒绝') throw new Error('内部读取错误');
+      if (attempts === 1 && failure === '空地址') return '';
+      return 'blob:preview';
+    } };
+    await harness.mount(props);
+    if (failure === '图片 onError') {
+      harness.find(node => node.type === 'img')[0].props.onError();
+      await harness.mount(props);
+    }
+    assert.doesNotMatch(harness.texts(), /已回退到会话预览|内部读取错误|生成失败/u);
+    assert.match(harness.texts(), /生成完成/u);
+    assert.match(harness.texts(), /会话预览加载失败，点击重试/u);
+    harness.find(node => node.type === 'button' && String(node.props.children).includes('点击重试'))[0].props.onClick();
+    await harness.mount(props);
+    assert.equal(attempts, 2);
+    assert.match(harness.texts(), /正在加载会话预览/u);
+    assert.doesNotMatch(harness.texts(), /已回退到会话预览|加载失败/u);
+    harness.find(node => node.type === 'img')[0].props.onLoad();
+    await harness.mount(props);
+    assert.match(harness.texts(), /已回退到会话预览/u);
+    assert.doesNotMatch(harness.texts(), /正在加载会话预览|加载失败/u);
+  });
+}
+
+test('同名预览分别加载、查看和下载，失败项重试不接受上次图片的迟到事件', async t => {
+  const harness = createHarness();
+  t.after(() => harness.dispose());
+  const second = { ...previewRef, attachmentId: `sha256:${'c'.repeat(64)}` };
+  const calls = [];
+  const props = { block: { ...originalBlock, meta: { originals: [{}, {}] },
+    content: [previewRef, second].map(attachment => ({ type: 'image', attachment })) },
+    loadImage: async ref => { calls.push(ref.attachmentId); return ref.attachmentId === previewRef.attachmentId ? 'blob:A' : 'blob:B'; } };
+  const views = () => harness.find(node => node.type === 'button' && !node.props.disabled && String(node.props.children).startsWith('查看'));
+  const downloads = () => harness.find(node => node.type === 'a' && node.props.download).map(node => node.props.href);
+  await harness.mount(props);
+  const [first, stale] = harness.find(node => node.type === 'img');
+  first.props.onLoad();
+  stale.props.onError();
+  await harness.mount(props);
+  assert.equal(views().length, 1);
+  assert.deepEqual(downloads(), ['blob:A']);
+  assert.deepEqual(harness.find(node => node.props.role === 'group').map(node => node.props['aria-label']),
+    ['图片 1 · preview.jpg', '图片 2 · preview.jpg']);
+  assert.match(harness.texts(), /已回退到会话预览.*会话预览加载失败/u);
+  views()[0].props.onClick();
+  await harness.mount(props);
+  assert.equal(harness.find(node => node.type === 'img' && node.props.draggable === false)[0].props.src, 'blob:A');
+  harness.find(node => node.props['aria-label'] === '关闭大图')[0].props.onClick();
+  harness.find(node => node.type === 'button' && String(node.props.children).includes('点击重试'))[0].props.onClick();
+  await harness.mount(props);
+  stale.props.onLoad();
+  await harness.mount(props);
+  assert.equal(views().length, 1);
+  assert.deepEqual(downloads(), ['blob:A']);
+  harness.find(node => node.type === 'img')[1].props.onLoad();
+  await harness.mount(props);
+  stale.props.onError();
+  await harness.mount(props);
+  assert.equal(views().length, 2);
+  assert.deepEqual(downloads(), ['blob:A', 'blob:B']);
+  assert.deepEqual(calls, [previewRef.attachmentId, second.attachmentId, second.attachmentId]);
+  assert.doesNotMatch(harness.texts(), /加载失败|正在加载会话预览/u);
+});
+
+test('没有对应预览时不声称回退成功，混合结果分别统计', async () => {
+  for (const preview of [false, true]) {
+    const harness = createHarness();
+    const block = { ...originalBlock, content: preview ? [{ type: 'image', attachment: previewRef }] : [],
+      meta: { originals: [{}, { mediaType: 'image/png', attachment: { ...originalRef, attachmentId: '' } }] } };
+    const props = { owner: { phase: 'result', block, loadImage: async () => 'blob:preview' } };
+    await harness.mount(props);
+    assert.equal(harness.find(node => node.type === 'img').length, Number(preview));
+    assert.doesNotMatch(harness.texts(), /已回退到会话预览/u);
+    if (preview) {
+      harness.find(node => node.type === 'img')[0].props.onLoad();
+      await harness.mount(props);
+    }
+    assert.ok(harness.texts().includes(`${preview ? 1 : 2} 张原图不可用，且没有对应的会话预览`));
+    assert.equal(harness.texts().includes('已回退到会话预览'), preview);
+    harness.dispose();
+  }
 });
 
 test('生成中与失败状态保留明确反馈，不渲染空成功卡片', async () => {

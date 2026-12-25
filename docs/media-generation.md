@@ -89,7 +89,9 @@ Client 在 `tool.call.toolview` 以 `volc_imagine` 注册专用卡片：
 
 - 生成中显示参数接收/生成状态；失败显示工具错误；成功以图片画廊为主。
 - 新结果优先从原始文件路由渲染和下载，支持大图、1–4 倍缩放、重置、Esc 关闭与复制提示词。
-- 旧结果没有 `meta.originals` 时，回退到当前宿主 `owner.loadImage`，再回退到旧版 `sessions.readAttachment`；旧版 Blob URL 随组件卸载回收。
+- 原图引用不合法（如文件名含路径、文件大于 48 MiB）时，只尝试该位置的会话预览；没有对应预览会单独提示。原图引用合法但加载失败时，点击重试仍读取原图。
+- **生成完成**或**拆分完成**只说明工具已完成。会话预览加载成功后才能查看大图和下载预览图；加载失败可在该图上重试，不会重新生成图片。多图的查看和下载操作在各自图片下方。
+- 会话预览（包括没有 `meta.originals` 的旧结果）优先使用 `owner.loadImage`；仅当宿主未提供它时使用旧版 `sessions.readAttachment`。旧版加载失败的 Blob URL 在重试时回收，其余随组件卸载回收。
 - 长提示词、模型、附件 ID 和原始工具文本位于折叠详情。
 
 组件离线预览：[图片卡片](client-media-preview.png) · [图片设置](client-media-settings-preview.png)。

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createArkAdapter, withRateBadges } from '../src/ark-adapter.mjs';
+import { createAdapterLease, leasedStream } from '../src/adapter-lease.mjs';
 
 const ROUTE = 'volcengine-agent-plan';
 const OTHER = 'volcengine-coding-plan';
@@ -128,6 +129,10 @@ test('materialized models preserve exact IDs, null-pin maps and strip metadata',
   assert.equal(model.compat.forceAdaptiveThinking, true);
   assert.equal(profile.streamIdleTimeoutMs, 300000);
   assert.equal(profile.maxRequestImageBytes, 20971520);
+  assert.equal(profile.requestImageBudgetCount, 20);
+  assert.equal(profile.maxRequestImages, 50);
+  assert.equal(profile.imageOffloadCountQuantum, 10);
+  assert.equal(profile.maxImageBytes, profile.requestImageMaxBytes);
   assert.equal(profile.requestImagePixelBudget, 4194304);
   assert.equal(profile.requestImageMaxBytes, 1048576);
   assert.deepEqual(adapter.providerRetryPolicy(ROUTE), { mode: 'normal', maxRetries: 5 });
@@ -138,6 +143,18 @@ test('materialized models preserve exact IDs, null-pin maps and strip metadata',
   assert.deepEqual(await profile.piProvider.auth.apiKey.resolve(), { auth: {}, source: 'request' });
   assert.equal(await state.delegates[0].config.auth.authContext.env('ANY_KEY'), undefined);
   assert.equal(await state.delegates[0].config.auth.authContext.fileExists('/credentials'), false);
+});
+
+test('materialized image budgets expose the resolved PiAiAdapter fields and custom byte cap', () => {
+  const { create, config, state } = fixture();
+  create();
+  const profile = state.delegates[0].profile(ROUTE);
+  const allocatedBytes = Math.floor(profile.maxRequestImageBytes / profile.requestImageBudgetCount / 4) * 3;
+  assert.equal(Math.min(allocatedBytes, profile.maxImageBytes), 786432);
+
+  config.providers[ROUTE].requestImageMaxBytes = 1234;
+  create();
+  assert.equal(state.delegates[1].profile(ROUTE).maxImageBytes, 1234);
 });
 
 test('listModels attaches Core selector badges from the injected rate source', async () => {
@@ -460,6 +477,27 @@ test('consumer return interrupts a pending next for direct and prepared streams'
     await assert.rejects(waiting, { code: 'ABORTED' });
     assert.equal((await returning).done, true);
     assert.equal(state.requests[0].options.signal.aborted, true);
+  }
+});
+
+test('路由退役后，外层流的 return 和 throw 立即中断在途推理并释放租约', async () => {
+  for (const preparedMode of [false, true]) for (const method of ['return', 'throw']) {
+    const { create, state } = fixture();
+    const adapter = create();
+    const lease = createAdapterLease(() => adapter.dispose());
+    const prepared = preparedMode ? await adapter.prepareCall(ROUTE, 'enabled-version') : undefined;
+    state.waitForAbort = true;
+    const stream = leasedStream(() => (prepared ?? adapter).stream(request()), lease, prepared && lease.retain());
+    await stream.next();
+    await lease.retire();
+    const waiting = assert.rejects(stream.next(), { code: 'ABORTED' });
+    const stopping = method === 'return' ? stream.return() : assert.rejects(stream.throw(new Error('stop')), /stop/);
+    const interrupted = state.requests[0].options.signal.aborted;
+    if (!interrupted) adapter.dispose(); // 原实现会卡在 next，仍回收夹具。
+    await Promise.all([waiting, stopping]);
+    assert.equal(interrupted, true, `${method} 必须同步通知内层中断`);
+    assert.equal(lease.references, 0);
+    assert.equal(lease.closed, true);
   }
 });
 

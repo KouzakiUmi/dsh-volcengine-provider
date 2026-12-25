@@ -90,14 +90,17 @@ git push origin v<version>
 - [逐模型思考验证](../scripts/model-thinking-smoke.mjs)：使用同一目标 Core 与 SDK，覆盖两套餐的声明默认、原生档、关闭、未强制及动态 Auto，HTTP 全部由本地替身响应。
 - [模型能力验证](../scripts/model-capabilities-smoke.mjs)：使用同一目标 Core 与 SDK，验证两套餐的图片能力声明、工具选择和已准备请求的隔离；使用临时状态、假凭据与 HTTP 替身。
 - [浏览器验证脚本](../scripts/browser-smoke.cjs)：使用外部环境提供的 Playwright（经 `DSH_TEST_PLAYWRIGHT_ROOT` 解析）、Chrome 与目标前端资产；插件本身不再依赖 `playwright-core`。RPC 为假数据，HTTP(S) 请求被阻断。
+- [Provider 浏览器冒烟](../scripts/client-browser-smoke.cjs)：直接加载构建后的 Client 工厂，以 React 18 和 Chromium 验证设置页分区、登录任务切换与授权码输入隔离。只使用假 RPC，不依赖 DSH 前端启动流程。
 - 两段式登录 Phase 1 使用 `arkcli auth login volc-sso --no-browser`（不带 volc-sso 的 `auth login --no-browser` 是同设备回调流程，会持续等待本地回调端口）。Phase 1 输出、session 接力与 Phase 2 解析已用真实 ArkCli 1.0.37（Windows）核验；真实授权码端到端登录未验收。
 
 浏览器脚本环境变量：
 
 ```text
-DSH_TEST_FRONTEND_ASSETS   目标前端 dist/assets 目录（含 index-*.js 与 vendor-*.js）
+DSH_TEST_FRONTEND_ASSETS   旧版宿主浏览器脚本使用的 dist/assets 目录
 DSH_TEST_PLAYWRIGHT_ROOT   能解析 playwright-core 的目录
 DSH_TEST_SCREENSHOT        截图输出位置
+DSH_TEST_BROWSER_EXECUTABLE 可选 Chromium/Chrome 可执行文件路径
+DSH_TEST_REACT_ROOT        Provider 冒烟使用的 React 18 与 ReactDOM 18 所在 node_modules
 ```
 
-本机 Windows 桌面宿主的前端资产不在裸目录里：从 `resources/app.asar` 提取 `node_modules/@deepseek-ai/dsh-web-frontend/dist/assets/` 两份产物即可（`asar extractAll` 或等价 API）。已验证 `DSH_TEST_PLAYWRIGHT_ROOT` 可用本 profile 的 `node_modules`（`~/.dsh/profiles/desktop/node_modules` 含 `playwright-core`）。
+旧版宿主浏览器脚本需要在 `staticModules` 中公开 React 与 ReactDOM 的前端。Windows 桌面宿主可用 `asar extractAll` 或等价工具从 `resources/app.asar` 提取 `node_modules/@deepseek-ai/dsh-web-frontend/dist/assets/`。已验证 `DSH_TEST_PLAYWRIGHT_ROOT` 可指向已安装 `playwright-core` 的宿主 profile 的 `node_modules`。

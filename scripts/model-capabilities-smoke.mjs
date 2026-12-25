@@ -71,6 +71,9 @@ try {
     assert.equal(flashInfo.context.contextWindow, 1048576);
     assert.equal(flashInfo.defaultMaxTokens, 393216);
     assert.deepEqual(flashInfo.inputModalities, ['text', 'image']);
+    const image = { sha256: 'a'.repeat(64), mediaType: 'image/png', bytes: 4, width: 32, height: 24 };
+    const target = ctx.llm.imageRequestTarget(provider, flash1214, image);
+    assert.equal(target.maxImageBytes, 786432, `${plan} must expose the resolved per-image byte budget to Core`);
     const row = getModelRows(seed, 'default', plan).find(item => item.name === '豆包 Seed 2.1 Pro');
     assert.ok(row);
     const base = { op: 'saveModelSettings', accountId: 'default', plan, modelId: row.id };
@@ -93,7 +96,7 @@ try {
     view = await service.invoke({ op: 'resetModelSettings', revision: view.revision, accountId: 'default', plan, modelId: row.id });
     assert.ok((await ctx.llm.resolveModelInfo(provider, row.id)).inputModalities.includes('image'));
   }
-  console.log('Capability smoke passed: both plans, real Core/SDK image metadata, per-model tool choice and prepared-call isolation; HTTP mocked.');
+  console.log('Capability smoke passed: both plans, real Core/SDK image metadata and byte budget, per-model tool choice and prepared-call isolation; HTTP mocked.');
 } finally {
   for (const fork of forks.reverse()) await fork.dispose();
   assert.equal(dirname(home), tempRoot);

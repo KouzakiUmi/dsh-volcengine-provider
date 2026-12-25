@@ -2,6 +2,7 @@
 // 不发起任何真实网络请求；涉及本地文件的用例全部写在 mkdtemp 临时目录里。
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -312,13 +313,12 @@ test('hostRejection 在宿主未装载 connection 或判定抛错时保守处理
 
 test('宿主准入拒绝时路由直接返回，不读取附件也不校验参数', async () => {
 	const route = registerRoute({ connection: { requestRejection: () => 403 } });
-	let reads = 0;
 	const response = await route.handler(
 		{ method: 'GET', url: `${IMAGE_FILE_PATH}?attachmentId=sha256:${'a'.repeat(64)}`, headers: { host: '127.0.0.1' }, socket: { remoteAddress: LOOPBACK } },
 		{ setHeader() {}, end() {} },
 	);
 	assert.equal(response.statusCode, 403);
-	assert.equal(reads, 0);
+	assert.equal(route.reads, 0);
 });
 
 test('宿主准入放行后路由仍执行本地回环与参数校验', async () => {
@@ -337,14 +337,59 @@ test('宿主准入放行后路由仍执行本地回环与参数校验', async ()
 
 /** 注册路由并返回可注入的 handler 与附件读取计数。 */
 function registerRoute(options) {
-	const route = { handler: () => {} };
+	const route = { reads: 0 };
 	const webCtx = { webServer: { register(spec) { Object.assign(route, spec); return () => {}; } } };
-	registerImageFileRoute(webCtx, {
-		resolveAttachments: () => ({ readFileStream: async () => { reads++; return []; } }),
+	route.dispose = registerImageFileRoute(webCtx, {
+		resolveAttachments: () => ({ readFileStream: async (...args) => { route.reads++; return options.read?.(...args) ?? []; } }),
 		resolveConnection: () => options.connection
 	});
 	return route;
 }
+
+test('原图路由拒绝非叶文件名、过大文件和重复参数，不读取附件', async t => {
+	const route = registerRoute({});
+	t.after(() => route.dispose());
+	const base = `${IMAGE_FILE_PATH}?attachmentId=sha256:${'a'.repeat(64)}&mediaType=image/png`;
+	for (const args of [
+		...['', '.', '..', 'a%2Fb.png', 'a%5Cb.png', '%00', '%1F', '%7F'].map(name => `name=${name}&bytes=1`),
+		`name=a.png&bytes=${48 * 1024 * 1024 + 1}`, 'name=a.png&bytes=0', 'name=a.png&bytes=1&bytes=1'
+	]) {
+		const response = { setHeader() {}, end() {} };
+		await route.handler({ method: 'GET', url: `${base}&${args}`, headers: { host: '127.0.0.1' }, socket: { remoteAddress: LOOPBACK } }, response);
+		assert.equal(response.statusCode, 400, args);
+	}
+	assert.equal(route.reads, 0);
+});
+
+test('原图下载遇背压：断开、出错或卸载立即停止读取，正常 drain 继续传输', async () => {
+	for (const event of ['close', 'error', 'dispose', 'drain']) {
+		let reads = 0, writes = 0, closed = false, signal;
+		const route = registerRoute({ read: async function* (_ref, abortSignal) {
+			signal = abortSignal;
+			try {
+				for (let i = 0; i < 2; i++) { reads++; yield Buffer.from([i]); }
+			} finally { closed = true; }
+		} });
+		const response = Object.assign(new EventEmitter(), {
+			setHeader() {}, end() { this.writableEnded = true; }, destroy() { this.destroyed = true; },
+			write() {
+				this.headersSent = true;
+				if (++writes > 1) return true;
+				queueMicrotask(() => event === 'dispose' ? route.dispose() : this.emit(event));
+				return false;
+			}
+		});
+		const url = `${IMAGE_FILE_PATH}?attachmentId=sha256:${'a'.repeat(64)}&name=a.png&mediaType=image/png&bytes=2`;
+		await route.handler({ method: 'GET', url, headers: { host: '127.0.0.1' }, socket: { remoteAddress: LOOPBACK } }, response);
+		assert.equal(reads, event === 'drain' ? 2 : 1, event);
+		assert.equal(writes, reads);
+		assert.equal(signal.aborted, true);
+		assert.equal(closed, true);
+		assert.deepEqual(response.eventNames(), []);
+		assert.equal(Boolean(response.writableEnded), event === 'drain');
+		if (event !== 'dispose') route.dispose();
+	}
+});
 
 // ── setMedia 操作（ArkController） ─────────────────────────────────────────
 
